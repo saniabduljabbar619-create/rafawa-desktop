@@ -135,7 +135,7 @@ class OrderBatchPayDialog(QDialog):
       - Records payment via OrderSheetService.pay().
     """
 
-    def __init__(self, orders: List[Dict[str, Any]], partner_name: str, preselect_order_id: Optional[int] = None, parent=None):
+    def __init__(self, orders: List[Dict[str, Any]], partner_name: str, preselect_order_id: Optional[int] = None, default_loop: bool = False, parent=None):
         super().__init__(parent)
         self.partner_name = partner_name
         self.orders = [
@@ -143,6 +143,7 @@ class OrderBatchPayDialog(QDialog):
             if o.get("status") != "cancelled" and (o.get("balance") is None or float(o.get("balance") or 0) > 0.005)
         ]
         self.preselect_order_id = preselect_order_id
+        self.default_loop = default_loop
         self.setWindowTitle(f"Make Order Payment • {self.partner_name}")
         self.resize(760, 480)
         self._build_ui()
@@ -152,12 +153,12 @@ class OrderBatchPayDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
 
-        tot_bal = sum(float(o.get("balance") or 0) for o in self.orders if o.get("balance") is not None)
+        tot_bal = sum(float(o.get("balance") or 0) for o in self.orders if o.get("status") == "confirmed" and o.get("balance") is not None)
         hdr = QLabel(f"<b>Make Payment • {self.partner_name}</b>")
         hdr.setStyleSheet("font-size: 16px; color: #0f172a;")
         lay.addWidget(hdr)
 
-        self.lbl_outstanding = QLabel(f"<b>Total Confirmed Outstanding: ₦{tot_bal:,.2f}</b>")
+        self.lbl_outstanding = QLabel(f"<b>Total Confirmed Outstanding Balance: ₦{tot_bal:,.2f}</b>")
         self.lbl_outstanding.setStyleSheet("color: #dc2626; font-size: 14px;")
         lay.addWidget(self.lbl_outstanding)
 
@@ -165,8 +166,11 @@ class OrderBatchPayDialog(QDialog):
         mode_row = QHBoxLayout()
         self.grp = QButtonGroup(self)
         self.rad_single = QRadioButton("Pay selected order")
-        self.rad_fifo = QRadioButton("Pay a lump sum across oldest confirmed orders")
-        self.rad_single.setChecked(True)
+        self.rad_fifo = QRadioButton(f"Pay across ALL unpaid orders (Loop / Sum: ₦{tot_bal:,.2f})")
+        if self.default_loop and tot_bal > 0.005:
+            self.rad_fifo.setChecked(True)
+        else:
+            self.rad_single.setChecked(True)
         self.grp.addButton(self.rad_single)
         self.grp.addButton(self.rad_fifo)
         mode_row.addWidget(self.rad_single)

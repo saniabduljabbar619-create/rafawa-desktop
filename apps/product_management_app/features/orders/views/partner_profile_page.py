@@ -514,6 +514,13 @@ class PartnerProfilePage(QWidget):
         self.btn_adv_repay.clicked.connect(lambda: self._open_repay_advance(0))
         adv_foot.addWidget(self.btn_adv_repay)
 
+        self.btn_adv_use_loop = QPushButton("Use Advance (Settle Orders)")
+        self.btn_adv_use_loop.setStyleSheet(
+            "background: #059669; color: white; font-weight: bold; padding: 7px 16px; border-radius: 5px; border: none;"
+        )
+        self.btn_adv_use_loop.clicked.connect(self._on_use_advance_loop)
+        adv_foot.addWidget(self.btn_adv_use_loop)
+
         if self.is_admin:
             self.btn_void_adv = QPushButton("Void Selected Advance")
             self.btn_void_adv.setStyleSheet("padding: 7px 14px; border-radius: 5px;")
@@ -1168,12 +1175,38 @@ class PartnerProfilePage(QWidget):
             self.reload()
 
     def _on_use_advance_clicked(self, order_data: Dict[str, Any]):
-        dlg = ApplyAdvanceDialog(order_data, self.partner_name, parent=self)
+        dlg = ApplyAdvanceDialog(
+            order_data,
+            self.partner_name,
+            all_orders=self._orders,
+            company_id=self.company_id,
+            supplier_id=self.supplier_id,
+            parent=self,
+        )
+        if dlg.exec_() == dlg.Accepted:
+            self.reload()
+
+    def _on_use_advance_loop(self):
+        dlg = ApplyAdvanceDialog(
+            None,
+            self.partner_name,
+            all_orders=self._orders,
+            company_id=self.company_id,
+            supplier_id=self.supplier_id,
+            default_kind=self.kind,
+            parent=self,
+        )
         if dlg.exec_() == dlg.Accepted:
             self.reload()
 
     def _on_pay_clicked(self, order_data: Dict[str, Any]):
-        dlg = OrderPayDialog(order_data, self.partner_name, parent=self)
+        dlg = OrderBatchPayDialog(
+            self._orders,
+            self.partner_name,
+            preselect_order_id=int(order_data["id"]),
+            default_loop=False,
+            parent=self,
+        )
         if dlg.exec_() == dlg.Accepted:
             self.reload()
 
@@ -1255,7 +1288,7 @@ class PartnerProfilePage(QWidget):
         if not unpaid:
             QMessageBox.information(self, "Make Payment", "There are no unpaid or open orders for this partner.")
             return
-        dlg = OrderBatchPayDialog(self._orders, self.partner_name, parent=self)
+        dlg = OrderBatchPayDialog(self._orders, self.partner_name, default_loop=True, parent=self)
         if dlg.exec_() == dlg.Accepted:
             self.reload()
 
