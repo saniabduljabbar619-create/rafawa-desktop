@@ -236,6 +236,56 @@ class PurchaseService:
 
     
     # -------------------------------------------------
+    # EMPTY-BAG WEIGHT (TARE) DEDUCTION HELPER
+    # -------------------------------------------------
+
+    @staticmethod
+    def compute_net_weight(gross_kg: float, qty_bags: int, tare_per_bag_kg: float = 0.0) -> Dict:
+        """
+        Compute net payable weight after subtracting empty-bag weight (tare) per bag.
+
+        Example: 10 bags gross 1,000 kg with 1.5 kg/bag tare ->
+            tare_total_kg = 15.00 kg, net_kg = 985.00 kg.
+        """
+        gross = round(float(gross_kg or 0.0), 2)
+        bags = int(qty_bags or 0)
+        tare_per_bag = round(float(tare_per_bag_kg or 0.0), 2)
+
+        if tare_per_bag < 0:
+            raise ValueError("Bag deduction (tare) cannot be negative.")
+        if bags < 0:
+            raise ValueError("qty_bags cannot be negative.")
+
+        tare_total = round(bags * tare_per_bag, 2) if tare_per_bag > 0 else 0.0
+        net = round(gross - tare_total, 2)
+
+        if gross > 0 and net <= 0:
+            raise ValueError(
+                f"Net weight must be > 0 after empty-bag deduction "
+                f"(Gross {gross:,.2f} kg - Tare {tare_total:,.2f} kg = {net:,.2f} kg)."
+            )
+
+        return {
+            "gross_kg": gross,
+            "qty_bags": bags,
+            "tare_per_bag_kg": tare_per_bag,
+            "tare_total_kg": tare_total,
+            "net_kg": max(net, 0.0),
+        }
+
+    @staticmethod
+    def format_tare_note(gross_kg: float, qty_bags: int, tare_per_bag_kg: float, net_kg: float) -> str:
+        tare_per_bag = round(float(tare_per_bag_kg or 0.0), 2)
+        if tare_per_bag <= 0:
+            return ""
+        tare_total = round(int(qty_bags or 0) * tare_per_bag, 2)
+        return (
+            f"Gross {float(gross_kg):,.2f} kg - Tare {tare_total:,.2f} kg "
+            f"({int(qty_bags)} bag{'s' if int(qty_bags) != 1 else ''} x {tare_per_bag:g} kg/bag) "
+            f"= Net {float(net_kg):,.2f} kg"
+        )
+
+    # -------------------------------------------------
     # ITEM NORMALIZATION
     # -------------------------------------------------
 
@@ -276,7 +326,7 @@ class PurchaseService:
             raise ValueError("unit_cost cannot be negative")
 
         # ----------------------------------------
-        # Handle weight rules
+        # Handle weight rules (including optional tare deduction)
         # ----------------------------------------
 
         if product_type == "fertilizer":
@@ -286,7 +336,20 @@ class PurchaseService:
 
         else:
 
-            total_weight_kg = float(row.get("total_weight_kg") or 0)
+            tare_per_bag = float(row.get("tare_per_bag_kg") or 0.0)
+            if tare_per_bag > 0 and not row.get("tare_applied"):
+                gross = float(row.get("gross_weight_kg") or row.get("total_weight_kg") or 0.0)
+                w = PurchaseService.compute_net_weight(gross, qty_bags, tare_per_bag)
+                total_weight_kg = w["net_kg"]
+                tare_note = PurchaseService.format_tare_note(
+                    w["gross_kg"], qty_bags, w["tare_per_bag_kg"], w["net_kg"]
+                )
+                existing_note = str(row.get("note") or "").strip()
+                if tare_note and tare_note not in existing_note:
+                    row["note"] = (f"{existing_note} | {tare_note}" if existing_note else tare_note)[:255]
+                row["tare_applied"] = True
+            else:
+                total_weight_kg = float(row.get("total_weight_kg") or 0)
 
             if total_weight_kg <= 0:
                 raise ValueError("total_weight_kg must be > 0 for crops")

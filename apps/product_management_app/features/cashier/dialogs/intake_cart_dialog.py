@@ -55,14 +55,21 @@ def capture_intake_line(parent, intake_type: str) -> Optional[dict]:
 
     sku = str(payload.get("sku") or "").strip() or state.make_intake_sku(intake_type, product)
 
-    return {
+    line = {
         "product_name": product,
         "sku": sku,
         "product_type": intake_type,
         "qty_bags": bags,
         "total_weight_kg": total_kg,
         "unit_cost": rate,
+        "gross_kg": float(payload.get("gross_kg") or total_kg),
+        "tare_per_bag_kg": float(payload.get("tare_per_bag_kg") or 0.0),
+        "tare_total_kg": float(payload.get("tare_total_kg") or 0.0),
+        "tare_applied": True,
     }
+    if payload.get("note"):
+        line["note"] = str(payload["note"])[:255]
+    return line
 
 
 class IntakeCartDialog(QDialog):
@@ -171,7 +178,12 @@ class IntakeCartDialog(QDialog):
                 kg_display = "—"
             else:
                 line_total = it["total_weight_kg"] * it["unit_cost"]
-                kg_display = f"{it['total_weight_kg']:,.2f}"
+                tare_tot = float(it.get("tare_total_kg") or 0.0)
+                gross_kg = float(it.get("gross_kg") or it["total_weight_kg"])
+                if tare_tot > 0:
+                    kg_display = f"{it['total_weight_kg']:,.2f} (gross {gross_kg:,.2f} - {tare_tot:,.2f})"
+                else:
+                    kg_display = f"{it['total_weight_kg']:,.2f}"
 
             total += line_total
 

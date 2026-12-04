@@ -415,6 +415,35 @@ class DeliveryIntakeDialog(QDialog):
         quick.addWidget(self.avgkg_lbl)
         quick.addWidget(self.avgkg_in, 1)
 
+        # Empty-bag weight (tare) deduction per bag — Crops only.
+        # Defaults to 0 kg/bag (None) so standard entries are unchanged unless selected.
+        self.tare_box = QWidget()
+        tare_row = QHBoxLayout(self.tare_box)
+        tare_row.setContentsMargins(0, 0, 0, 0)
+        tare_row.setSpacing(8)
+        self.tare_lbl = QLabel("Empty-Bag Deduction (Tare):")
+        self.tare_preset_in = QComboBox()
+        self.tare_preset_in.addItem("None (0 kg/bag)", 0.0)
+        self.tare_preset_in.addItem("0.5 kg / bag", 0.5)
+        self.tare_preset_in.addItem("1.0 kg / bag", 1.0)
+        self.tare_preset_in.addItem("1.5 kg / bag", 1.5)
+        self.tare_preset_in.addItem("Custom...", None)
+        self.tare_custom_in = QDoubleSpinBox()
+        self.tare_custom_in.setDecimals(2)
+        self.tare_custom_in.setMinimum(0.0)
+        self.tare_custom_in.setMaximum(50.0)
+        self.tare_custom_in.setSingleStep(0.5)
+        self.tare_custom_in.setSuffix(" kg/bag")
+        self.tare_custom_in.setValue(0.0)
+        self.tare_custom_in.setEnabled(False)
+        self.tare_hint_lbl = QLabel("Deducted per bag from gross weight")
+        self.tare_hint_lbl.setStyleSheet("color:#6b7280; font-size:11px;")
+        tare_row.addWidget(self.tare_lbl)
+        tare_row.addWidget(self.tare_preset_in)
+        tare_row.addWidget(self.tare_custom_in)
+        tare_row.addWidget(self.tare_hint_lbl, 1)
+        layout.addWidget(self.tare_box)
+
         # Bulk pattern input (hidden unless bulk mode)
         self.bulk_lbl = QLabel("Bulk Pattern (one per line)")
         layout.addWidget(self.bulk_lbl)
@@ -499,6 +528,8 @@ class DeliveryIntakeDialog(QDialog):
         self.weights_tbl.itemChanged.connect(self._on_round_changed)
         self.bulk_in.textChanged.connect(self._recalc_totals)
         self.ledger_in.currentTextChanged.connect(lambda _t: self._recalc_totals())
+        self.tare_preset_in.currentIndexChanged.connect(self._on_tare_preset_changed)
+        self.tare_custom_in.valueChanged.connect(self._on_tare_changed)
 
         self.ledger_in.currentTextChanged.connect(lambda _t: self._apply_ledger_rules())
         self._apply_ledger_rules()
@@ -507,6 +538,51 @@ class DeliveryIntakeDialog(QDialog):
         self._add_round_row()
         self._apply_mode(self.mode_in.currentText())
         self._reload_products()
+
+    def tare_per_bag(self) -> float:
+        """Active empty-bag weight deduction (kg per bag); always 0.0 for fertilizer."""
+        if self._is_fertilizer():
+            return 0.0
+        val = self.tare_preset_in.currentData()
+        if val is None:
+            return round(float(self.tare_custom_in.value()), 2)
+        return round(float(val), 2)
+
+    def _on_tare_preset_changed(self):
+        val = self.tare_preset_in.currentData()
+        if val is None:
+            self.tare_custom_in.setEnabled(True)
+            self.tare_custom_in.setFocus()
+        else:
+            self.tare_custom_in.blockSignals(True)
+            self.tare_custom_in.setValue(float(val))
+            self.tare_custom_in.blockSignals(False)
+            self.tare_custom_in.setEnabled(False)
+        self._on_tare_changed()
+
+    def _on_tare_changed(self, *_a):
+        self._refresh_round_totals()
+        self._recalc_totals()
+
+    def _refresh_round_totals(self):
+        t = self.weights_tbl
+        tare = self.tare_per_bag()
+        self._rounds_busy = True
+        try:
+            for r in range(t.rowCount()):
+                bags_txt, kg_txt, price_txt = self._row_texts(r)
+                b = self._parse_bags(bags_txt)
+                k, p = self._num(kg_txt), self._num(price_txt)
+                total_item = t.item(r, 3)
+                if total_item is None:
+                    continue
+                if k and p and k > 0 and p > 0:
+                    net_k = round(k - (b * tare), 2) if (b and b > 0 and tare > 0) else k
+                    total_item.setText(f"{net_k * p:,.2f}" if net_k > 0 else "Invalid")
+                else:
+                    total_item.setText("")
+        finally:
+            self._rounds_busy = False
 
 
 
@@ -604,13 +680,19 @@ class DeliveryIntakeDialog(QDialog):
             return
         t = self.weights_tbl
         r = item.row()
-        bags, kg, price = self._row_texts(r)
+        bags_txt, kg, price = self._row_texts(r)
+        b = self._parse_bags(bags_txt)
         k, p = self._num(kg), self._num(price)
+        tare = self.tare_per_bag()
         self._rounds_busy = True
         try:
             total_item = t.item(r, 3)
             if total_item is not None:
-                total_item.setText(f"{k * p:,.2f}" if k and p and k > 0 and p > 0 else "")
+                if k and p and k > 0 and p > 0:
+                    net_k = round(k - (b * tare), 2) if (b and b > 0 and tare > 0) else k
+                    total_item.setText(f"{net_k * p:,.2f}" if net_k > 0 else "Invalid")
+                else:
+                    total_item.setText("")
         finally:
             self._rounds_busy = False
         # keep one blank row at the bottom so the next round can be typed straight away
@@ -619,8 +701,9 @@ class DeliveryIntakeDialog(QDialog):
         self._recalc_totals()
 
     def _read_rounds(self):
-        """-> ([(bags, kg, price_per_kg), ...], "") or (None, error). Blank rows are ignored."""
+        """-> ([(bags, gross_kg, price_per_kg), ...], "") or (None, error). Blank rows are ignored."""
         rounds = []
+        tare = self.tare_per_bag()
         for r in range(self.weights_tbl.rowCount()):
             texts = self._row_texts(r)
             if not any(texts):
@@ -632,6 +715,11 @@ class DeliveryIntakeDialog(QDialog):
                 return None, f"Round #{r + 1}: enter the number of bags."
             if kg is None or kg <= 0:
                 return None, f"Round #{r + 1}: enter the weight in kg."
+            if tare > 0 and round(kg - bags * tare, 2) <= 0:
+                return None, (
+                    f"Round #{r + 1}: weight ({kg:,.2f} kg) must exceed "
+                    f"empty-bag deduction ({bags * tare:,.2f} kg)."
+                )
             if price is None or price <= 0:
                 return None, f"Round #{r + 1}: enter the price per kg."
             rounds.append((bags, kg, price))
@@ -640,12 +728,15 @@ class DeliveryIntakeDialog(QDialog):
         return rounds, ""
 
     def _exact_totals(self):
-        """-> (bags, kg, amount, rounds, error)"""
+        """-> (bags, net_kg, amount, rounds, error)"""
         rounds, err = self._read_rounds()
         if rounds is None:
             return 0, 0.0, 0.0, None, err
-        return (sum(b for b, _k, _p in rounds), sum(k for _b, k, _p in rounds),
-                sum(k * p for _b, k, p in rounds), rounds, "")
+        tare = self.tare_per_bag()
+        total_bags = sum(b for b, _k, _p in rounds)
+        net_kg = round(sum(round(k - b * tare, 2) for b, k, _p in rounds), 2)
+        total_amt = round(sum(round(k - b * tare, 2) * p for b, k, p in rounds), 2)
+        return total_bags, net_kg, total_amt, rounds, ""
 
     def _parse_bulk_pattern(self):
         """
@@ -689,38 +780,58 @@ class DeliveryIntakeDialog(QDialog):
         return total_bags, float(total_kg), items, ""
 
     def _get_total_kg(self):
+        """Returns (net_kg, err, weights, bulk_items). Empty-bag tare is already subtracted."""
         # ✅ fertilizer is bags-only → total_kg is always 0
         if self._is_fertilizer():
             return 0.0, "", None, None
 
-        # crops: keep your original behavior
+        tare = self.tare_per_bag()
         mode = self.mode_in.currentText()
 
         if mode == self.MODE_EXACT:
-            _bags, kg, _amt, rounds, err = self._exact_totals()
+            _bags, net_kg, _amt, rounds, err = self._exact_totals()
             if rounds is None:
                 return None, err, None, None
-            return float(kg), "", [k for _b, k, _p in rounds], None
+            return float(net_kg), "", [round(k - b * tare, 2) for b, k, _p in rounds], None
 
         if mode == self.MODE_TOTAL:
-            total = float(self.totalkg_in.value())
-            if total <= 0:
+            gross = float(self.totalkg_in.value())
+            if gross <= 0:
                 return None, "Total KG must be > 0.", None, None
-            return total, "", None, None
+            bags = int(self.bags_in.value())
+            tare_tot = round(bags * tare, 2) if tare > 0 else 0.0
+            net = round(gross - tare_tot, 2)
+            if net <= 0:
+                return None, (
+                    f"Net KG ({gross:,.2f} - {tare_tot:,.2f} tare = {net:,.2f}) must be > 0."
+                ), None, None
+            return float(net), "", None, None
 
         if mode == self.MODE_AVG:
             avg = float(self.avgkg_in.value())
             bags = int(self.bags_in.value())
             if avg <= 0:
                 return None, "Avg KG per bag must be > 0.", None, None
-            total = avg * bags
-            return float(total), "", None, None
+            gross = round(avg * bags, 2)
+            tare_tot = round(bags * tare, 2) if tare > 0 else 0.0
+            net = round(gross - tare_tot, 2)
+            if net <= 0:
+                return None, (
+                    f"Net KG ({gross:,.2f} - {tare_tot:,.2f} tare = {net:,.2f}) must be > 0."
+                ), None, None
+            return float(net), "", None, None
 
         if mode == self.MODE_BULK:
-            total_bags, total_kg, items, err = self._parse_bulk_pattern()
-            if total_kg is None:
+            total_bags, gross_kg, items, err = self._parse_bulk_pattern()
+            if gross_kg is None:
                 return None, err, None, None
-            return float(total_kg), "", None, items
+            tare_tot = round(total_bags * tare, 2) if tare > 0 else 0.0
+            net = round(gross_kg - tare_tot, 2)
+            if net <= 0:
+                return None, (
+                    f"Net KG ({gross_kg:,.2f} - {tare_tot:,.2f} tare = {net:,.2f}) must be > 0."
+                ), None, None
+            return float(net), "", None, items
 
         return None, "Unknown mode.", None, None
 
@@ -732,18 +843,31 @@ class DeliveryIntakeDialog(QDialog):
 
     def _recalc_totals(self):
         is_fert = self._is_fertilizer()
+        tare = self.tare_per_bag()
         if (not is_fert) and self.mode_in.currentText() == self.MODE_EXACT:
-            bags, kg, amt, rounds, err = self._exact_totals()
+            bags, net_kg, amt, rounds, err = self._exact_totals()
             if rounds is None:
                 self.compute_line.setText(f"Compute: -- ({err})")
                 self.total_kg_lbl.setText("Total Kg: --")
                 self.total_amt_lbl.setText("Total Amount: --")
                 return
             n = len(rounds)
-            self.compute_line.setText(
-                f"Compute: {n} round{'s' if n != 1 else ''}, {bags} bags, {kg:,.2f}kg "
-                f"= {amt:,.2f}  |  Ledger: {self._ledger_value()}")
-            self.total_kg_lbl.setText(f"Total Kg: {kg:,.2f}   |   Bags: {bags}")
+            gross_kg = round(sum(k for _b, k, _p in rounds), 2)
+            tare_tot = round(bags * tare, 2) if tare > 0 else 0.0
+            if tare > 0:
+                self.compute_line.setText(
+                    f"Compute: {n} round{'s' if n != 1 else ''}, {bags} bags, "
+                    f"Gross {gross_kg:,.2f}kg - Tare {tare_tot:,.2f}kg ({bags}x{tare:g}) = "
+                    f"Net {net_kg:,.2f}kg = {amt:,.2f}  |  Ledger: {self._ledger_value()}"
+                )
+                self.total_kg_lbl.setText(
+                    f"Net Kg: {net_kg:,.2f} (Gross {gross_kg:,.2f} - {tare_tot:,.2f} tare)   |   Bags: {bags}"
+                )
+            else:
+                self.compute_line.setText(
+                    f"Compute: {n} round{'s' if n != 1 else ''}, {bags} bags, {net_kg:,.2f}kg "
+                    f"= {amt:,.2f}  |  Ledger: {self._ledger_value()}")
+                self.total_kg_lbl.setText(f"Total Kg: {net_kg:,.2f}   |   Bags: {bags}")
             self.total_amt_lbl.setText(f"Total Amount: {amt:,.2f}")
             return
 
@@ -775,28 +899,35 @@ class DeliveryIntakeDialog(QDialog):
             self.total_amt_lbl.setText(f"Total Amount: {total_amt:,.2f}")
             return
 
-        # crops math (your existing kg-based)
-        total_amt = float(total_kg) * float(rate)
+        # crops math (kg-based, with optional empty-bag tare deduction)
+        eff_bags = int(sum(c for c, _kg in bulk_items)) if (self.mode_in.currentText() == self.MODE_BULK and bulk_items) else bags
+        tare_tot = round(eff_bags * tare, 2) if tare > 0 else 0.0
+        gross_kg = round(float(total_kg) + tare_tot, 2)
+        tare_tag = f" (Gross {gross_kg:,.2f} - {tare_tot:,.2f} tare)" if tare > 0 else ""
+
+        total_amt = round(float(total_kg) * float(rate), 2)
         mode = self.mode_in.currentText()
         if mode == self.MODE_EXACT:
-            self.compute_line.setText(f"Compute: {bags} bags (exact) → {total_kg:,.2f}kg × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
+            self.compute_line.setText(f"Compute: {eff_bags} bags (exact) → {total_kg:,.2f}kg{tare_tag} × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
         elif mode == self.MODE_TOTAL:
-            self.compute_line.setText(f"Compute: total {total_kg:,.2f}kg × {rate:,.2f} = {total_amt:,.2f}  |  Bags: {bags}  |  Ledger: {ledger}")
+            self.compute_line.setText(f"Compute: net {total_kg:,.2f}kg{tare_tag} × {rate:,.2f} = {total_amt:,.2f}  |  Bags: {eff_bags}  |  Ledger: {ledger}")
         elif mode == self.MODE_AVG:
             avg = float(self.avgkg_in.value())
-            self.compute_line.setText(f"Compute: {bags} × {avg:,.2f}kg = {total_kg:,.2f}kg; × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
+            self.compute_line.setText(f"Compute: {eff_bags} × {avg:,.2f}kg = {gross_kg:,.2f}kg{tare_tag}; × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
         else:
-            if bulk_items:
-                total_bags = sum(c for c, _kg in bulk_items)
-                self.compute_line.setText(f"Compute: bulk {total_bags} bags → {total_kg:,.2f}kg × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
-            else:
-                self.compute_line.setText(f"Compute: bulk → {total_kg:,.2f}kg × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
+            self.compute_line.setText(f"Compute: bulk {eff_bags} bags → {total_kg:,.2f}kg{tare_tag} × {rate:,.2f} = {total_amt:,.2f}  |  Ledger: {ledger}")
 
-        self.total_kg_lbl.setText(f"Total Kg: {float(total_kg):,.2f}")
+        if tare > 0:
+            self.total_kg_lbl.setText(f"Net Kg: {float(total_kg):,.2f} (Gross {gross_kg:,.2f} - {tare_tot:,.2f} tare)")
+        else:
+            self.total_kg_lbl.setText(f"Total Kg: {float(total_kg):,.2f}")
         self.total_amt_lbl.setText(f"Total Amount: {total_amt:,.2f}")
 
     def payload(self) -> dict:
+        from database.services.purchase_service import PurchaseService
+
         is_fert = self._is_fertilizer()
+        tare = self.tare_per_bag()
         total_kg, _, weights, bulk_items = self._get_total_kg()
         if total_kg is None:
             total_kg = 0.0
@@ -808,7 +939,7 @@ class DeliveryIntakeDialog(QDialog):
             e_bags, e_kg, e_amt, rounds, _err = self._exact_totals()
             if rounds:
                 bags, total_kg, exact_amount = e_bags, e_kg, e_amt
-                rate = e_amt / e_kg          # weighted average, so kg x rate == the sum of the rows
+                rate = e_amt / e_kg          # weighted average, so net_kg x rate == the sum of the rows
         if (not is_fert) and self.mode_in.currentText() == self.MODE_BULK and bulk_items:
             bags = int(sum(c for c, _kg in bulk_items))
 
@@ -838,15 +969,22 @@ class DeliveryIntakeDialog(QDialog):
                 "weights": None,
                 "bulk": None,
 
+                "gross_kg": 0.0,
+                "tare_per_bag_kg": 0.0,
+                "tare_total_kg": 0.0,
                 "total_kg": 0.0,
                 "rate_per_kg": rate,          # reused field == price_per_bag
                 "total_amount": float(total_amt),
+                "note": "",
                 "status": "Recorded",
                 "unit": "bag",
             }
 
         # crops
-        total_amt = exact_amount if exact_amount is not None else float(total_kg) * float(rate)
+        tare_total = round(bags * tare, 2) if tare > 0 else 0.0
+        gross_kg = round(float(total_kg) + tare_total, 2)
+        tare_note = PurchaseService.format_tare_note(gross_kg, bags, tare, total_kg)
+        total_amt = exact_amount if exact_amount is not None else round(float(total_kg) * float(rate), 2)
         return {
             "datetime": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "ledger": self._ledger_value(),
@@ -864,9 +1002,13 @@ class DeliveryIntakeDialog(QDialog):
             "weights": weights,
             "bulk": bulk_items,
 
+            "gross_kg": float(gross_kg),
+            "tare_per_bag_kg": float(tare),
+            "tare_total_kg": float(tare_total),
             "total_kg": float(total_kg),
             "rate_per_kg": rate,
             "total_amount": float(total_amt),
+            "note": tare_note,
             "status": "Recorded",
             "unit": "kg",
         }
@@ -916,7 +1058,8 @@ class DeliveryIntakeDialog(QDialog):
         else:
             self.rate_lbl.setText("Price Per Kg *")
 
-        # Hide kg controls when fertilizer
+        # Hide kg & tare controls when fertilizer
+        self.tare_box.setVisible(not is_fert)
         self.totalkg_lbl.setVisible((not is_fert) and (self.mode_in.currentText() == self.MODE_TOTAL))
         self.totalkg_in.setVisible((not is_fert) and (self.mode_in.currentText() == self.MODE_TOTAL))
 

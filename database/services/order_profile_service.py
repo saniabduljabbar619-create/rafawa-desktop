@@ -624,16 +624,20 @@ class OrderProfileService:
 
         applied_payment_id = None
         if use_advance:
-            # Check for available advances and apply up to requested amount
+            # Check for available advances and apply up to the order's actual unpaid balance
+            # (never re-deducting payments already recorded before finalization).
+            pay_kind = "sales_order" if kind == "sales" else "purchase_order"
+            bal_info = OrderPaymentService.get_balance(pay_kind, int(order_id))
+            order_balance = _f(bal_info.get("balance"))
             direction = "in" if kind == "sales" else "out"
             available_advances = OrderMoneyService.get_available_advances(kind, partner_id, direction=direction)
-            needed = final_total
+            needed = max(order_balance, 0.0)
             if advance_amount is not None and _f(advance_amount) > 0:
-                needed = min(final_total, _f(advance_amount))
+                needed = min(needed, _f(advance_amount))
             for adv in available_advances:
                 if needed <= 0.005:
                     break
-                take = min(needed, _f(adv["amount"]))
+                take = round(min(needed, _f(adv["amount"])), 2)
                 if take > 0.005:
                     applied_payment_id = OrderMoneyService.apply_to_order(adv["id"], int(order_id), amount=take)
                     needed = round(needed - take, 2)

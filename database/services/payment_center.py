@@ -10,12 +10,33 @@ class PaymentCenter:
     # -------------------------------------------------
 
     @staticmethod
+    def _remaining_doc_balance(kind: str, doc_id: int, fallback: float) -> float:
+        """Authoritative remaining balance for a single purchase or sale."""
+        from database.services.document_balance import document_balances
+        from database.session import get_session
+
+        with get_session() as s:
+            b = document_balances(s, kind, [int(doc_id)]).get(int(doc_id))
+            if b is None:
+                return max(round(float(fallback or 0.0), 2), 0.0)
+            return max(round(float(b.balance or 0.0), 2), 0.0)
+
+    @staticmethod
     def handle_purchase_creation(
         party_id: int,
         purchase_id: int,
         purchase_total: float,
         created_by_user_id: int
     ):
+
+        owing = PaymentCenter._remaining_doc_balance("purchase", purchase_id, purchase_total)
+        target = min(round(float(purchase_total or 0.0), 2), owing)
+        if target <= 0.004:
+            return {
+                "advance_used": 0.0,
+                "remaining": owing,
+                "allocations": []
+            }
 
         open_advances = AdvanceService.get_fifo_advances(
             party_id=party_id,
@@ -25,7 +46,7 @@ class PaymentCenter:
         if not open_advances:
             return {
                 "advance_used": 0.0,
-                "remaining": purchase_total,
+                "remaining": owing,
                 "allocations": []
             }
 
@@ -33,11 +54,11 @@ class PaymentCenter:
             party_id=party_id,
             entity_type="purchase",
             entity_id=purchase_id,
-            transaction_total=purchase_total,
+            transaction_total=target,
             created_by_user_id=created_by_user_id
         )
 
-        allocated = sum(a["amount"] for a in result["allocated"])
+        allocated = round(min(sum(a["amount"] for a in result["allocated"]), target), 2)
 
         # -------------------------------------------------
         # CREATE PURCHASE PAYMENT RECORD (advance settlement)
@@ -56,7 +77,7 @@ class PaymentCenter:
 
         return {
             "advance_used": allocated,
-            "remaining": result["remaining_transaction"],
+            "remaining": round(max(owing - allocated, 0.0), 2),
             "allocations": result["allocated"]
         }
 
@@ -72,6 +93,15 @@ class PaymentCenter:
         created_by_user_id: int
     ):
 
+        owing = PaymentCenter._remaining_doc_balance("sale", sale_id, sale_total)
+        target = min(round(float(sale_total or 0.0), 2), owing)
+        if target <= 0.004:
+            return {
+                "advance_used": 0.0,
+                "remaining": owing,
+                "allocations": []
+            }
+
         open_advances = AdvanceService.get_fifo_advances(
             party_id=party_id,
             direction="received"
@@ -80,7 +110,7 @@ class PaymentCenter:
         if not open_advances:
             return {
                 "advance_used": 0.0,
-                "remaining": sale_total,
+                "remaining": owing,
                 "allocations": []
             }
 
@@ -88,14 +118,11 @@ class PaymentCenter:
             party_id=party_id,
             entity_type="sale",
             entity_id=sale_id,
-            transaction_total=sale_total,
+            transaction_total=target,
             created_by_user_id=created_by_user_id
         )
 
-        allocated = min(
-            sum(a["amount"] for a in result["allocated"]),
-            sale_total
-        )
+        allocated = round(min(sum(a["amount"] for a in result["allocated"]), target), 2)
 
         # -------------------------------------------------
         # CREATE SALE PAYMENT RECORD (advance settlement)
@@ -113,7 +140,7 @@ class PaymentCenter:
 
         return {
             "advance_used": allocated,
-            "remaining": result["remaining_transaction"],
+            "remaining": round(max(owing - allocated, 0.0), 2),
             "allocations": result["allocated"]
         }
     

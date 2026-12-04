@@ -413,18 +413,32 @@ class WeighTicketReviewDialog(QDialog):
         from database.models.party import Party
         from database.session import get_session
         from apps.product_management_app.features.profiling.dialogs.advance_choice_dialog import prompt_and_apply_advance
+        from apps.product_management_app.features.profiling.dialogs.offset_choice_dialog import prompt_and_apply_offset
         from apps.product_management_app.features.profiling.dialogs.purchase_payment_dialog import PurchasePaymentDialog
 
         uid = require_user_id()
         walkin = (self._t.get("walkin_name") or "").strip()      # a walk-in: no account, so no advances to apply
         with get_session() as s:
             party = s.get(Party, int(res["party_id"]))
+        still_owed = round(float(res.get("total_amount") or 0.0), 2)
         if not walkin:
-            prompt_and_apply_advance(
+            still_owed = prompt_and_apply_advance(
                 self, party_id=int(res["party_id"]), entity_type="purchase", entity_id=int(res["purchase_id"]),
-                balance=float(res["total_amount"]), user_id=uid, party_name=(party.display_name if party else ""))
-        PurchasePaymentDialog(party=party, user_id=uid, parent=self, print_slip=False,
-                              walkin_name=walkin or None).exec_()
+                balance=still_owed, user_id=uid, party_name=(party.display_name if party else ""))
+            if still_owed > 0.005:
+                still_owed = prompt_and_apply_offset(
+                    self, party_id=int(res["party_id"]), purchase_id=int(res["purchase_id"]),
+                    party_name=(party.display_name if party else ""))
+        if still_owed > 0.005:
+            PurchasePaymentDialog(party=party, user_id=uid, parent=self, print_slip=False,
+                                  walkin_name=walkin or None).exec_()
+        else:
+            QMessageBox.information(
+                self,
+                "Fully Settled",
+                f"PUR-{res['purchase_id']} is fully covered (₦{float(res.get('total_amount') or 0):,.2f}). "
+                "Remaining balance: ₦0.00."
+            )
 
     def _cancel_ticket(self):
         weigher = self.mode == "weigher"

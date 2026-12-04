@@ -311,7 +311,7 @@ class SalePaymentDialog(QDialog):
             return
 
         try:
-            amount = float(self.amount_input.text())
+            amount = round(float(self.amount_input.text().replace(",", "").strip()), 2)
         except Exception:
             QMessageBox.warning(self, "Invalid Amount", "Enter a valid amount.")
             return
@@ -322,40 +322,98 @@ class SalePaymentDialog(QDialog):
 
         sale_id = int(self.table.item(r, 0).text())
 
-        balance = float(self.table.item(r, 4).text().replace(",", ""))
+        # Always fetch the authoritative remaining balance from the database.
+        with get_session() as s:
+            sale = s.get(Sale, sale_id)
+            if sale is None:
+                QMessageBox.warning(self, "Sale Not Found", f"Sale #{sale_id} was not found.")
+                self.load_sales()
+                return
+            balance = round(float(SaleAdjustmentService._sale_balance(s, sale)["balance"]), 2)
 
-        if amount > balance:
+        if balance <= 0.005:
+            QMessageBox.information(
+                self,
+                "Already Paid",
+                f"SAL-{sale_id} is already fully settled. Remaining balance: \u20a60.00."
+            )
+            self.load_sales()
+            self.amount_input.clear()
+            return
+
+        if amount > balance + 0.005:
             QMessageBox.warning(
                 self,
                 "Overpayment",
-                f"Amount exceeds balance ({balance:,.2f})."
+                f"Amount (\u20a6{amount:,.2f}) exceeds the remaining balance (\u20a6{balance:,.2f})."
             )
             return
+        amount = min(amount, balance)
 
         # Offer the customer's advance before taking cash (no auto deduction).
-        from apps.product_management_app.features.profiling.dialogs.advance_choice_dialog import prompt_and_apply_advance
-        _pname = getattr(self.party, "display_name", "") or getattr(self.party, "full_name", "") or ""
-        new_balance = prompt_and_apply_advance(
-            self,
-            party_id=self.party_id,
-            entity_type="sale",
-            entity_id=sale_id,
-            balance=balance,
-            user_id=self.user_id,
-            party_name=_pname,
-        )
-        if new_balance < balance:
-            balance = new_balance
-            if amount > balance:
-                amount = balance
-            if amount <= 0:
-                QMessageBox.information(
-                    self, "Advance Applied",
-                    "The advance covered the balance. Nothing left to pay."
-                )
-                self.load_sales()
-                self.amount_input.clear()
+        if not self.walkin_name:
+            from apps.product_management_app.features.profiling.dialogs.advance_choice_dialog import (
+                prompt_and_apply_advance_detail,
+            )
+            _pname = getattr(self.party, "display_name", "") or getattr(self.party, "full_name", "") or ""
+            adv_res = prompt_and_apply_advance_detail(
+                self,
+                party_id=self.party_id,
+                entity_type="sale",
+                entity_id=sale_id,
+                balance=balance,
+                user_id=self.user_id,
+                party_name=_pname,
+            )
+            if adv_res["cancelled"]:
                 return
+
+            used = float(adv_res["advance_used"] or 0.0)
+            if used > 0.004:
+                remaining_balance = round(float(adv_res["remaining_balance"] or 0.0), 2)
+                intended_cash = round(max(min(amount - used, remaining_balance), 0.0), 2)
+
+                self.load_sales()
+                for idx in range(self.table.rowCount()):
+                    if int(self.table.item(idx, 0).text()) == sale_id:
+                        self.table.setCurrentCell(idx, 0)
+                        break
+
+                if remaining_balance <= 0.005:
+                    QMessageBox.information(
+                        self, "Advance Applied",
+                        f"Advance of \u20a6{used:,.2f} covered the full balance on SAL-{sale_id}.\n"
+                        f"Remaining balance: \u20a60.00."
+                    )
+                    self.amount_input.clear()
+                    return
+
+                if intended_cash <= 0.005:
+                    QMessageBox.information(
+                        self, "Advance Applied",
+                        f"Advance of \u20a6{used:,.2f} applied to SAL-{sale_id}.\n"
+                        f"Remaining balance: \u20a6{remaining_balance:,.2f}.\n\n"
+                        "No extra cash payment was recorded."
+                    )
+                    self.autofill_amount()
+                    return
+
+                confirm_cash = QMessageBox.question(
+                    self,
+                    "Confirm Remaining Cash Payment",
+                    f"Advance applied to SAL-{sale_id}: \u20a6{used:,.2f}\n"
+                    f"Remaining sale balance: \u20a6{remaining_balance:,.2f}\n\n"
+                    f"Record cash payment of \u20a6{intended_cash:,.2f} now?\n"
+                    f"(Choose No to keep only the advance applied and leave \u20a6{remaining_balance:,.2f} remaining.)",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes,
+                )
+                if confirm_cash != QMessageBox.Yes:
+                    self.autofill_amount()
+                    return
+
+                balance = remaining_balance
+                amount = intended_cash
 
         try:
 
@@ -403,7 +461,7 @@ class SalePaymentDialog(QDialog):
 
     def _record_lump_sum_payment(self):
         try:
-            amount = float(self.amount_input.text())
+            amount = round(float(self.amount_input.text().replace(",", "").strip()), 2)
         except Exception:
             QMessageBox.warning(self, "Invalid Amount", "Enter a valid amount.")
             return
@@ -427,17 +485,20 @@ class SalePaymentDialog(QDialog):
             total = 0.0
             for sale in sales:
                 nums = SaleAdjustmentService._sale_balance(s, sale)
-                if nums["balance"] > 0.005:
-                    outstanding.append((int(sale.id), nums["balance"]))
-                    total += nums["balance"]
+                bal = round(float(nums["balance"]), 2)
+                if bal > 0.005:
+                    outstanding.append((int(sale.id), bal))
+                    total += bal
+            total = round(total, 2)
 
-        if amount > total:
+        if amount > total + 0.005:
             QMessageBox.warning(
                 self, "Amount Too High",
                 f"\u20a6{amount:,.2f} exceeds the total outstanding balance "
                 f"(\u20a6{total:,.2f}) across all of this customer's sales."
             )
             return
+        amount = min(amount, total)
 
         confirm = QMessageBox.question(
             self, "Confirm Lump Sum Payment",

@@ -165,7 +165,7 @@ class CashierIntakeView(QWidget):
 
             # Ask whether to apply the party's advance (no auto deduction).
             from apps.product_management_app.features.profiling.dialogs.advance_choice_dialog import prompt_and_apply_advance
-            prompt_and_apply_advance(
+            still_owed = prompt_and_apply_advance(
                 self,
                 party_id=int(party_id),
                 entity_type="purchase",
@@ -176,13 +176,14 @@ class CashierIntakeView(QWidget):
             )
 
             # If they owe us for unpaid sales, offer to settle those with these goods.
-            from apps.product_management_app.features.profiling.dialogs.offset_choice_dialog import (
-                prompt_and_apply_offset,
-            )
-            still_owed = prompt_and_apply_offset(
-                self, party_id=int(party_id), purchase_id=purchase_id,
-                party_name=(party.display_name if party else ""),
-            )
+            if still_owed > 0.005:
+                from apps.product_management_app.features.profiling.dialogs.offset_choice_dialog import (
+                    prompt_and_apply_offset,
+                )
+                still_owed = prompt_and_apply_offset(
+                    self, party_id=int(party_id), purchase_id=purchase_id,
+                    party_name=(party.display_name if party else ""),
+                )
 
             if still_owed > 0.005:
                 from apps.product_management_app.features.profiling.dialogs.purchase_payment_dialog import PurchasePaymentDialog

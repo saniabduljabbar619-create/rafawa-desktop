@@ -308,11 +308,14 @@ class QuickPurchasesView(QWidget):
         if res["sale_id"] and buyer:                      # customer: exactly the console's payment steps
             with get_session() as s:
                 party = s.get(Party, int(buyer))
-            if res["customer_owes"] > 0.005:
-                prompt_and_apply_advance(self, party_id=int(buyer), entity_type="sale", entity_id=int(res["sale_id"]),
-                                         balance=float(res["customer_owes"]), user_id=user_id,
-                                         party_name=(party.display_name if party else ""))
-            SalePaymentDialog(party=party, user_id=user_id, parent=self, print_slip=False).exec_()
+            rem_sale = float(res["customer_owes"] or 0.0)
+            if rem_sale > 0.005:
+                rem_sale = prompt_and_apply_advance(
+                    self, party_id=int(buyer), entity_type="sale", entity_id=int(res["sale_id"]),
+                    balance=rem_sale, user_id=user_id,
+                    party_name=(party.display_name if party else ""))
+            if rem_sale > 0.005:
+                SalePaymentDialog(party=party, user_id=user_id, parent=self, print_slip=False).exec_()
         if res["owed_to_suppliers"] > 0.005 and QMessageBox.question(          # suppliers: pay now, or leave owed
                 self, "Suppliers", f"We owe the suppliers {res['owed_to_suppliers']:,.2f}. Pay them now?\n\n"
                 "(Anything left unpaid stays in the Payments center.)",
