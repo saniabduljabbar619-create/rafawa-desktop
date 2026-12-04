@@ -90,6 +90,17 @@ QPushButton#whDanger {
     font-size: 11.5px;
 }
 QPushButton#whDanger:hover { background: #fee2e2; }
+QTableWidget QPushButton#whPrimary,
+QTableWidget QPushButton#whBlue,
+QTableWidget QPushButton#whWarn,
+QTableWidget QPushButton#whGhost,
+QTableWidget QPushButton#whDanger {
+    min-height: 22px;
+    max-height: 28px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+}
 QTableWidget {
     background: #ffffff;
     border: 1px solid #e5e7eb;

@@ -191,6 +191,15 @@ QPushButton:hover { background: #e5e7eb; }
 QPushButton:pressed { background: #d1d5db; }
 QPushButton:disabled { background: #f3f4f6; color: #9ca3af; border: 1px solid #eef0f2; }
 
+/* Compact sizing for action buttons embedded inside table rows so text is never vertically sliced. */
+QTableWidget QPushButton,
+QTableView QPushButton {
+    min-height: 22px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+}
+
 /* Inputs - clearer than the original (which had zero sizing at all for
    QDateEdit/QSpinBox/QDoubleSpinBox), but scaled back from the first pass -
    this now applies to every screen in the app, not just the one it was

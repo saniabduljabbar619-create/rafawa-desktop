@@ -23,6 +23,7 @@ from PySide2.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -61,27 +62,54 @@ def _qdate_to_date(qd: QDate) -> date:
     return date(qd.year(), qd.month(), qd.day())
 
 
-def _setup_table(tbl: QTableWidget, headers: List[str], stretch_col: int = 0) -> None:
+def _setup_table(
+    tbl: QTableWidget,
+    headers: List[str],
+    stretch_col: int = 0,
+    action_col: Optional[int] = None,
+    action_width: int = 130,
+) -> None:
     tbl.setColumnCount(len(headers))
     tbl.setHorizontalHeaderLabels(headers)
     tbl.setEditTriggers(QTableWidget.NoEditTriggers)
     tbl.setSelectionBehavior(QTableWidget.SelectRows)
     tbl.setAlternatingRowColors(True)
     tbl.verticalHeader().setVisible(False)
-    tbl.verticalHeader().setDefaultSectionSize(38)
+    tbl.verticalHeader().setDefaultSectionSize(44)
     hdr = tbl.horizontalHeader()
     hdr.setSectionResizeMode(QHeaderView.ResizeToContents)
     if 0 <= stretch_col < len(headers):
         hdr.setSectionResizeMode(stretch_col, QHeaderView.Stretch)
+    if action_col is not None and 0 <= action_col < len(headers):
+        hdr.setSectionResizeMode(action_col, QHeaderView.Fixed)
+        hdr.resizeSection(action_col, action_width)
+
+
+def _fit_action_col(tbl: QTableWidget, action_col: int, min_width: int = 120) -> None:
+    """Measure embedded action widgets after rows populate so buttons never clip horizontally or vertically."""
+    hh = tbl.horizontalHeader()
+    need_w = min_width
+    for r in range(tbl.rowCount()):
+        cw = tbl.cellWidget(r, action_col)
+        if cw is not None:
+            cw.ensurePolished()
+            need_w = max(need_w, cw.sizeHint().width() + 12)
+            need_h = max(44, cw.sizeHint().height() + 10)
+            if tbl.rowHeight(r) < need_h:
+                tbl.setRowHeight(r, need_h)
+    hh.setSectionResizeMode(action_col, QHeaderView.Fixed)
+    hh.resizeSection(action_col, need_w)
 
 
 def _action_bar(*buttons: QPushButton) -> QWidget:
     w = QWidget()
+    w.setStyleSheet("background: transparent;")
     lay = QHBoxLayout(w)
-    lay.setContentsMargins(4, 3, 4, 3)
+    lay.setContentsMargins(6, 4, 6, 4)
     lay.setSpacing(6)
     for b in buttons:
-        b.setMinimumHeight(26)
+        b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        b.setFixedHeight(28)
         lay.addWidget(b)
     lay.addStretch(1)
     return w
@@ -208,6 +236,8 @@ class WarehouseDashboardView(QWidget):
             self.tbl_stock,
             ["Owner", "Owner Type", "Product", "Category", "Available in Warehouse", "Company Owes Owner", "Actions"],
             stretch_col=2,
+            action_col=6,
+            action_width=130,
         )
         self.tbl_stock.setMinimumHeight(210)
         root.addWidget(self.tbl_stock, 1)
@@ -286,6 +316,7 @@ class WarehouseDashboardView(QWidget):
             b_stmt.setObjectName("whGhost")
             b_stmt.clicked.connect(lambda _=False, oid=ln["owner_id"]: OwnerStatementDialog(oid, self).exec_())
             self.tbl_stock.setCellWidget(r, 6, _action_bar(b_stmt))
+        _fit_action_col(self.tbl_stock, 6, 130)
 
         recent = data["recent_activities"]
         self.tbl_recent.setRowCount(len(recent))
@@ -370,6 +401,8 @@ class WarehouseOperationsView(QWidget):
             self.tbl,
             ["Owner", "Category", "Product", "Available Qty", "Company Owes", "Quick Actions"],
             stretch_col=2,
+            action_col=5,
+            action_width=260,
         )
         root.addWidget(self.tbl, 1)
         self.refresh()
@@ -419,6 +452,7 @@ class WarehouseOperationsView(QWidget):
             )
             btns.append(b_trf)
             self.tbl.setCellWidget(r, 5, _action_bar(*btns))
+        _fit_action_col(self.tbl, 5, 260)
 
 
 # ------------------------------------------------------------------
@@ -474,6 +508,8 @@ class WarehouseBorrowsView(QWidget):
             self.tbl,
             ["Borrow #", "Date", "Owner", "Product", "Borrowed", "Returned", "Outstanding", "Status", "Actions"],
             stretch_col=2,
+            action_col=8,
+            action_width=200,
         )
         root.addWidget(self.tbl, 1)
         self.refresh()
@@ -518,6 +554,7 @@ class WarehouseBorrowsView(QWidget):
             b_st.clicked.connect(lambda _=False, oid=br["owner_id"]: OwnerStatementDialog(oid, self).exec_())
             btns.append(b_st)
             self.tbl.setCellWidget(r, 8, _action_bar(*btns))
+        _fit_action_col(self.tbl, 8, 200)
 
 
 # ------------------------------------------------------------------
@@ -568,6 +605,8 @@ class WarehouseOwnersView(QWidget):
             self.tbl,
             ["Owner Name", "Owner Type", "Phone", "Available Stock", "Company Owes Owner", "Actions"],
             stretch_col=0,
+            action_col=5,
+            action_width=290,
         )
         self.tbl.cellDoubleClicked.connect(self._on_dbl_click)
         root.addWidget(self.tbl, 1)
@@ -629,6 +668,7 @@ class WarehouseOwnersView(QWidget):
                 b_ar.clicked.connect(lambda _=False, ow=o: self._archive_owner(ow))
                 btns.append(b_ar)
             self.tbl.setCellWidget(r, 5, _action_bar(*btns))
+        _fit_action_col(self.tbl, 5, 290)
 
 
 # ------------------------------------------------------------------
@@ -699,6 +739,8 @@ class WarehouseHistoryView(QWidget):
             self.tbl,
             ["Txn ID", "Date & Time", "Owner", "Product", "Type", "Change", "Balance After", "Person", "Staff", "Notes / Bay", "Admin"],
             stretch_col=9,
+            action_col=10,
+            action_width=100,
         )
         root.addWidget(self.tbl, 1)
 
@@ -768,6 +810,7 @@ class WarehouseHistoryView(QWidget):
                 self.tbl.setCellWidget(r, 10, _action_bar(b_v))
             else:
                 self.tbl.setItem(r, 10, QTableWidgetItem("VOIDED" if m["is_voided"] else "-"))
+        _fit_action_col(self.tbl, 10, 100)
 
 
 # ------------------------------------------------------------------
@@ -809,6 +852,8 @@ class WarehouseItemsView(QWidget):
             self.tbl,
             ["Product Name", "Category", "Default Unit", "Total in Warehouse", "Owners Holding", "Actions"],
             stretch_col=0,
+            action_col=5,
+            action_width=175,
         )
         root.addWidget(self.tbl, 1)
         self.refresh()
@@ -857,3 +902,4 @@ class WarehouseItemsView(QWidget):
                 b_ar.clicked.connect(lambda _=False, x=it: self._archive_item(x))
                 btns.append(b_ar)
             self.tbl.setCellWidget(r, 5, _action_bar(*btns))
+        _fit_action_col(self.tbl, 5, 175)
