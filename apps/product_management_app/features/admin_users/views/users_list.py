@@ -30,6 +30,7 @@ class CreateUserDialog(QDialog):
         self.role.addItem("Admin", "admin")
         self.role.addItem("Cashier", "cashier")
         self.role.addItem("Weigher", "weigher")
+        self.role.addItem("Warehouse", "warehouse")
 
         form.addRow("Username", self.username)
         form.addRow("Password", self.password)

@@ -14,7 +14,7 @@ workspace_selected(str) signal emitting "pm", "cashier" or "weigher" - main.py
 only ever touches that signal, nothing internal.
 """
 from PySide2.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QPushButton, QLabel, QLineEdit,
     QMessageBox, QFrame, QStackedWidget, QSpacerItem, QSizePolicy
 )
 from PySide2.QtCore import Signal, Qt
@@ -315,7 +315,7 @@ class LauncherView(QWidget):
         self._stack.addWidget(page)
 
     # ------------------------------------------------------------------
-    # LOGGED IN (admin) - the two workspace cards
+    # LOGGED IN (admin) - the four workspace cards (2x2 grid)
     # ------------------------------------------------------------------
     def _build_logged_in_page(self):
         page = QWidget()
@@ -324,8 +324,8 @@ class LauncherView(QWidget):
         outer.setContentsMargins(24, 24, 24, 24)
 
         outer.addStretch(1)
-        row = QHBoxLayout()
-        row.setSpacing(20)
+        grid = QGridLayout()
+        grid.setSpacing(20)
 
         self.card_pm = _WorkspaceCard(
             "Product Management / Admin",
@@ -342,14 +342,23 @@ class LauncherView(QWidget):
             "Register who is delivering, weigh each round, print the slip - the cashier prices and pays.",
             "Open Weigher",
         )
+        self.card_warehouse = _WorkspaceCard(
+            "Warehouse & Custody",
+            "Quantity-only custody for Company, Farmer, Fertilizer Dealer & Customer stock, borrowing and returns.",
+            "Open Warehouse",
+        )
         self.card_pm.clicked.connect(lambda: self.workspace_selected.emit("pm"))
         self.card_cashier.clicked.connect(lambda: self.workspace_selected.emit("cashier"))
         self.card_weigher.clicked.connect(lambda: self.workspace_selected.emit("weigher"))
+        self.card_warehouse.clicked.connect(lambda: self.workspace_selected.emit("warehouse"))
 
-        row.addWidget(self.card_pm, 1)
-        row.addWidget(self.card_cashier, 1)
-        row.addWidget(self.card_weigher, 1)
-        outer.addLayout(row)
+        grid.addWidget(self.card_pm, 0, 0)
+        grid.addWidget(self.card_cashier, 0, 1)
+        grid.addWidget(self.card_weigher, 1, 0)
+        grid.addWidget(self.card_warehouse, 1, 1)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        outer.addLayout(grid)
         outer.addStretch(1)
 
         self._stack.addWidget(page)
@@ -392,6 +401,7 @@ class LauncherView(QWidget):
         self.card_pm.setVisible(workspace_allowed(role, "pm"))
         self.card_cashier.setVisible(workspace_allowed(role, "cashier"))
         self.card_weigher.setVisible(workspace_allowed(role, "weigher"))
+        self.card_warehouse.setVisible(workspace_allowed(role, "warehouse"))
         if role == "cashier":
             # Auto-route immediately - a cashier never sees this screen
             # at all, matching the existing, already-correct behavior.
@@ -400,6 +410,10 @@ class LauncherView(QWidget):
         if role == "weigher":
             # Same for a weigher: straight to the Weigher workspace.
             self.workspace_selected.emit("weigher")
+            return
+        if role == "warehouse":
+            # Same for warehouse staff: straight to the Warehouse & Custody workspace.
+            self.workspace_selected.emit("warehouse")
             return
 
         self._stack.setCurrentIndex(1)

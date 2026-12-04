@@ -41,6 +41,13 @@ def _sync_table_specs():
     from database.models.advance_allocations import AdvanceAllocation
     from database.models.cashier_settlement import CashierSettlement
     from database.models.customer_closing import CustomerClosing
+    from database.models.warehouse import (
+        WarehouseOwner,
+        WarehouseItem,
+        WarehouseBalance,
+        WarehouseBorrow,
+        WarehouseMovement,
+    )
 
     return [
         (Party, "parties"),
@@ -54,6 +61,11 @@ def _sync_table_specs():
         (AdvanceAllocation, "advance_allocations"),
         (CashierSettlement, "cashier_settlements"),
         (CustomerClosing, "customer_closings"),
+        (WarehouseOwner, "warehouse_owners"),
+        (WarehouseItem, "warehouse_items"),
+        (WarehouseBalance, "warehouse_balances"),
+        (WarehouseBorrow, "warehouse_borrows"),
+        (WarehouseMovement, "warehouse_movements"),
     ]
 
 

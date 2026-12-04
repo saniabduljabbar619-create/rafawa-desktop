@@ -31,8 +31,16 @@ ADMIN_ROLES = frozenset({"admin", "pm"})
 WEIGH_ROLES = frozenset({"weigher", "admin", "pm"})          # may create tickets and record rounds
 INTAKE_ROLES = frozenset({"admin", "pm", "cashier"})         # may verify, price, pay and finalize
 
+# Independent Warehouse & Custody workspace (quantity-only; isolated from sales/purchases/prices).
+# Only dedicated warehouse staff and Admin/PM may access it — cashiers and weighers cannot.
+WAREHOUSE_ROLES = frozenset({"warehouse", "admin", "pm"})
+
 # Which workspaces each role may open (anything unlisted is treated like an admin).
-_WORKSPACES_BY_ROLE = {"cashier": frozenset({"cashier"}), "weigher": frozenset({"weigher"})}
+_WORKSPACES_BY_ROLE = {
+    "cashier": frozenset({"cashier"}),
+    "weigher": frozenset({"weigher"}),
+    "warehouse": frozenset({"warehouse"}),
+}
 
 
 def workspace_allowed(role: str, workspace_key: str) -> bool:
@@ -89,6 +97,10 @@ def require_role(*roles: str) -> Callable:
 
 def require_admin(fn: Callable) -> Callable:
     return require_role(*ADMIN_ROLES)(fn)
+
+
+def require_warehouse(fn: Callable) -> Callable:
+    return require_role(*WAREHOUSE_ROLES)(fn)
 
 
 def roles_allowed(roles: Iterable[str]) -> frozenset:

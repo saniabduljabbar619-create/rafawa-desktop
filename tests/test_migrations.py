@@ -23,9 +23,14 @@ def test_fresh_database_gets_full_schema_at_head(tmp_path):
     r = _alembic(url, "upgrade", "head")
     assert r.returncode == 0, r.stderr
     t = _tables(url)
-    assert {"users", "sales", "payments", "audit_logs", "alembic_version",
-            "weigh_tickets", "weigh_ticket_lines", "weigh_rounds", "expenses", "document_offsets", "debt_people", "debt_entries", "expenditures", "order_reviews", "debt_payments"} <= t
-    assert "0019" in _alembic(url, "current").stderr + _alembic(url, "current").stdout
+    assert {
+        "users", "sales", "payments", "audit_logs", "alembic_version",
+        "weigh_tickets", "weigh_ticket_lines", "weigh_rounds", "expenses", "document_offsets",
+        "debt_people", "debt_entries", "expenditures", "order_reviews", "debt_payments",
+        "customer_closings", "warehouse_owners", "warehouse_items", "warehouse_balances",
+        "warehouse_borrows", "warehouse_movements",
+    } <= t
+    assert "0021" in _alembic(url, "current").stderr + _alembic(url, "current").stdout
 
 
 def test_existing_installation_is_upgraded_in_place(tmp_path):

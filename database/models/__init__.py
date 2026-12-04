@@ -48,4 +48,11 @@ from .expenditure import Expenditure                  # Debt Center: larger outl
 from .debt import DebtPerson, DebtEntry, DebtPayment               # Debt Center: standalone creditor/debtor book
 from .order_review import OrderReview                 # order review notes and post-delivery corrections
 from .customer_closing import CustomerClosing         # Customer closing periods & balance calculations
+from .warehouse import (                              # Independent Warehouse & Custody Management (quantity-only)
+    WarehouseOwner,
+    WarehouseItem,
+    WarehouseBalance,
+    WarehouseBorrow,
+    WarehouseMovement,
+)
 

@@ -60,6 +60,14 @@ def build_workspaces() -> Dict[str, WorkspaceSpec]:
     from apps.product_management_app.features.debt_center.views.debt_center import DebtCenterView
     from apps.product_management_app.features.reminders.views.debtor_reminders import DebtorRemindersView
     from apps.product_management_app.features.closings.views.customer_closings_view import CustomerClosingsView
+    from apps.product_management_app.features.warehouse.views import (
+        WarehouseDashboardView,
+        WarehouseOperationsView,
+        WarehouseBorrowsView,
+        WarehouseOwnersView,
+        WarehouseHistoryView,
+        WarehouseItemsView,
+    )
 
     # 👑 THE ANCHOR BLUEPRINTS: Import the completed executive analytics and valuation dashboards
     from apps.product_management_app.features.catalog.views.product_profit_view import ProductProfitView
@@ -214,4 +222,35 @@ def build_workspaces() -> Dict[str, WorkspaceSpec]:
         },
     )
 
-    return {"pm": pm, "cashier": cashier, "weigher": weigher}
+    warehouse = WorkspaceSpec(
+        key="warehouse",
+        window_title="Rafawa – Warehouse & Custody",
+        sidebar_title="Warehouse & Custody",
+        menu=[
+            SidebarItem(label="Dashboard", route="warehouse.dashboard"),
+            SidebarItem(label="Stock & Operations", route="warehouse.operations"),
+            SidebarItem(label="Borrows & Returns", route="warehouse.borrows"),
+            SidebarItem(label="Owners & Statements", route="warehouse.owners"),
+            SidebarItem(label="Movement History", route="warehouse.history"),
+            SidebarItem(label="Products Catalog", route="warehouse.items"),
+        ],
+        routes={
+            "warehouse.dashboard": lambda: WarehouseDashboardView(),
+            "warehouse.operations": lambda: WarehouseOperationsView(),
+            "warehouse.borrows": lambda: WarehouseBorrowsView(),
+            "warehouse.owners": lambda: WarehouseOwnersView(),
+            "warehouse.history": lambda: WarehouseHistoryView(),
+            "warehouse.items": lambda: WarehouseItemsView(),
+        },
+        default_route="warehouse.dashboard",
+        title_map={
+            "warehouse.dashboard": "Warehouse • Dashboard",
+            "warehouse.operations": "Warehouse • Stock & Operations",
+            "warehouse.borrows": "Warehouse • Company Borrows & Returns",
+            "warehouse.owners": "Warehouse • Owners & Statements",
+            "warehouse.history": "Warehouse • Stock Movement History",
+            "warehouse.items": "Warehouse • Products Catalog (Quantity-Only)",
+        },
+    )
+
+    return {"pm": pm, "cashier": cashier, "weigher": weigher, "warehouse": warehouse}

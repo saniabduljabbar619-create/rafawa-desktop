@@ -15,12 +15,10 @@ class SeedService:
             existing = {r.name for r in session.execute(select(Role)).scalars().all()}
 
             changed = False
-            if "admin" not in existing:
-                session.add(Role(name="admin"))
-                changed = True
-            if "cashier" not in existing:
-                session.add(Role(name="cashier"))
-                changed = True
+            for rname in ("admin", "cashier", "weigher", "warehouse"):
+                if rname not in existing:
+                    session.add(Role(name=rname))
+                    changed = True
 
             if changed:
                 session.commit()
