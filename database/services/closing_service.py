@@ -22,12 +22,16 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func, or_
 
 from database.models.advance import Advance
+from database.models.advance_allocations import AdvanceAllocation
 from database.models.customer_closing import CustomerClosing
+from database.models.document_offset import DocumentOffset
 from database.models.party import Party
 from database.models.payment import Payment
 from database.models.purchase import Purchase
+from database.models.purchase_price_adjustment import PurchasePriceAdjustment
 from database.models.purchase_return import PurchaseReturn
 from database.models.sale import Sale
+from database.models.sale_discount import SaleDiscount
 from database.models.sale_return import SaleReturn
 from database.models.user import User
 from database.services.audit_service import AuditService
@@ -52,6 +56,292 @@ def _format_dt(dt: Optional[datetime]) -> str:
 
 
 class ClosingService:
+
+    @staticmethod
+    def compute_remaining_balances(
+        party_id: int,
+        as_of: Optional[datetime] = None,
+        period_start: Optional[datetime] = None,
+        session=None,
+    ) -> Dict[str, Any]:
+        """
+        Compute the exact remaining ('left') balances of the 4 Customer Profile KPI
+        buckets for `party_id` as of `as_of` (default: now):
+          - payable     : remaining unpaid balance on completed Purchases
+          - receivable  : remaining unpaid balance on completed Sales
+          - advance_in  : remaining unused balance on Advance IN (received)
+          - advance_out : remaining unused balance on Advance OUT (given)
+
+        When `period_start` is supplied, only source documents (purchases, sales,
+        advances) created/completed inside `[period_start, as_of]` are included,
+        while settlements against them are counted up to `as_of`.
+        """
+        if session is None:
+            with get_session() as s:
+                return ClosingService.compute_remaining_balances(
+                    party_id, as_of=as_of, period_start=period_start, session=s
+                )
+
+        party_id = int(party_id or 0)
+        cutoff = as_of or datetime.now()
+        if party_id <= 0:
+            return {
+                "as_of": cutoff,
+                "period_start": period_start,
+                "payable": 0.0,
+                "receivable": 0.0,
+                "advance_in": 0.0,
+                "advance_out": 0.0,
+            }
+
+        # -------------------------------------------------------------
+        # 1. Purchases -> Payables Remaining
+        # -------------------------------------------------------------
+        p_ts = func.coalesce(Purchase.completed_at, Purchase.created_at)
+        pq = (
+            session.query(Purchase.id, Purchase.total_amount)
+            .filter(Purchase.supplier_party_id == party_id)
+            .filter(Purchase.status == "completed")
+            .filter(p_ts <= cutoff)
+        )
+        if period_start is not None:
+            pq = pq.filter(p_ts >= period_start)
+        p_rows = pq.all()
+        p_ids = [int(r[0]) for r in p_rows]
+
+        payable_rem = 0.0
+        if p_ids:
+            p_ret = {
+                int(pid): abs(_f(amt))
+                for pid, amt in session.query(
+                    PurchaseReturn.purchase_id,
+                    func.coalesce(func.sum(PurchaseReturn.amount), 0),
+                )
+                .filter(PurchaseReturn.purchase_id.in_(p_ids), PurchaseReturn.created_at <= cutoff)
+                .group_by(PurchaseReturn.purchase_id)
+                .all()
+            }
+            p_adj = {
+                int(pid): _f(amt)
+                for pid, amt in session.query(
+                    PurchasePriceAdjustment.purchase_id,
+                    func.coalesce(func.sum(PurchasePriceAdjustment.amount), 0),
+                )
+                .filter(PurchasePriceAdjustment.purchase_id.in_(p_ids), PurchasePriceAdjustment.created_at <= cutoff)
+                .group_by(PurchasePriceAdjustment.purchase_id)
+                .all()
+            }
+            p_cash = {
+                int(pid): _f(amt)
+                for pid, amt in session.query(
+                    Payment.entity_id,
+                    func.coalesce(func.sum(Payment.amount), 0),
+                )
+                .filter(
+                    Payment.entity_type == "purchase",
+                    Payment.entity_id.in_(p_ids),
+                    Payment.direction == "out",
+                    Payment.status != "voided",
+                    func.coalesce(Payment.method, "") != "advance",
+                    func.coalesce(Payment.notes, "").notlike("%Advance settlement%"),
+                    Payment.created_at <= cutoff,
+                )
+                .group_by(Payment.entity_id)
+                .all()
+            }
+            p_alloc = {
+                int(pid): _f(amt)
+                for pid, amt in session.query(
+                    AdvanceAllocation.entity_id,
+                    func.coalesce(func.sum(AdvanceAllocation.amount), 0),
+                )
+                .filter(
+                    AdvanceAllocation.entity_type == "purchase",
+                    AdvanceAllocation.entity_id.in_(p_ids),
+                    AdvanceAllocation.created_at <= cutoff,
+                )
+                .group_by(AdvanceAllocation.entity_id)
+                .all()
+            }
+            p_off = {
+                int(pid): _f(amt)
+                for pid, amt in session.query(
+                    DocumentOffset.purchase_id,
+                    func.coalesce(func.sum(DocumentOffset.amount), 0),
+                )
+                .join(Sale, Sale.id == DocumentOffset.sale_id)
+                .filter(
+                    DocumentOffset.purchase_id.in_(p_ids),
+                    DocumentOffset.status == "active",
+                    Sale.status != "voided",
+                    DocumentOffset.created_at <= cutoff,
+                )
+                .group_by(DocumentOffset.purchase_id)
+                .all()
+            }
+            for pid, gross in p_rows:
+                pid = int(pid)
+                net = max(_f(gross) - p_ret.get(pid, 0.0) + p_adj.get(pid, 0.0), 0.0)
+                settled = p_cash.get(pid, 0.0) + p_alloc.get(pid, 0.0) + p_off.get(pid, 0.0)
+                bal = max(net - settled, 0.0)
+                if bal > 0.005:
+                    payable_rem += bal
+
+        # -------------------------------------------------------------
+        # 2. Sales -> Receivables Remaining
+        # -------------------------------------------------------------
+        s_ts = func.coalesce(Sale.completed_at, Sale.created_at)
+        sq = (
+            session.query(Sale.id, Sale.total_amount)
+            .filter(Sale.buyer_party_id == party_id)
+            .filter(Sale.status == "completed")
+            .filter(s_ts <= cutoff)
+        )
+        if period_start is not None:
+            sq = sq.filter(s_ts >= period_start)
+        s_rows = sq.all()
+        s_ids = [int(r[0]) for r in s_rows]
+
+        receivable_rem = 0.0
+        if s_ids:
+            s_ret = {
+                int(sid): abs(_f(amt))
+                for sid, amt in session.query(
+                    SaleReturn.sale_id,
+                    func.coalesce(func.sum(SaleReturn.amount), 0),
+                )
+                .filter(SaleReturn.sale_id.in_(s_ids), SaleReturn.created_at <= cutoff)
+                .group_by(SaleReturn.sale_id)
+                .all()
+            }
+            s_disc = {
+                int(sid): _f(amt)
+                for sid, amt in session.query(
+                    SaleDiscount.sale_id,
+                    func.coalesce(func.sum(SaleDiscount.amount), 0),
+                )
+                .filter(SaleDiscount.sale_id.in_(s_ids), SaleDiscount.created_at <= cutoff)
+                .group_by(SaleDiscount.sale_id)
+                .all()
+            }
+            s_cash = {
+                int(sid): _f(amt)
+                for sid, amt in session.query(
+                    Payment.entity_id,
+                    func.coalesce(func.sum(Payment.amount), 0),
+                )
+                .filter(
+                    Payment.entity_type == "sale",
+                    Payment.entity_id.in_(s_ids),
+                    Payment.direction == "in",
+                    Payment.status != "voided",
+                    func.coalesce(Payment.method, "") != "advance",
+                    func.coalesce(Payment.notes, "").notlike("%Advance settlement%"),
+                    Payment.created_at <= cutoff,
+                )
+                .group_by(Payment.entity_id)
+                .all()
+            }
+            s_alloc = {
+                int(sid): _f(amt)
+                for sid, amt in session.query(
+                    AdvanceAllocation.entity_id,
+                    func.coalesce(func.sum(AdvanceAllocation.amount), 0),
+                )
+                .filter(
+                    AdvanceAllocation.entity_type == "sale",
+                    AdvanceAllocation.entity_id.in_(s_ids),
+                    AdvanceAllocation.created_at <= cutoff,
+                )
+                .group_by(AdvanceAllocation.entity_id)
+                .all()
+            }
+            s_off = {
+                int(sid): _f(amt)
+                for sid, amt in session.query(
+                    DocumentOffset.sale_id,
+                    func.coalesce(func.sum(DocumentOffset.amount), 0),
+                )
+                .join(Purchase, Purchase.id == DocumentOffset.purchase_id)
+                .filter(
+                    DocumentOffset.sale_id.in_(s_ids),
+                    DocumentOffset.status == "active",
+                    Purchase.status != "voided",
+                    DocumentOffset.created_at <= cutoff,
+                )
+                .group_by(DocumentOffset.sale_id)
+                .all()
+            }
+            for sid, gross in s_rows:
+                sid = int(sid)
+                net = max(_f(gross) - s_ret.get(sid, 0.0) - s_disc.get(sid, 0.0), 0.0)
+                settled = s_cash.get(sid, 0.0) + s_alloc.get(sid, 0.0) + s_off.get(sid, 0.0)
+                bal = max(net - settled, 0.0)
+                if bal > 0.005:
+                    receivable_rem += bal
+
+        # -------------------------------------------------------------
+        # 3. Advances -> Advance IN & Advance OUT Remaining
+        # -------------------------------------------------------------
+        aq = (
+            session.query(Advance.id, Advance.direction, Advance.amount)
+            .filter(
+                Advance.party_id == party_id,
+                Advance.status == "completed",
+                Advance.created_at <= cutoff,
+            )
+        )
+        if period_start is not None:
+            aq = aq.filter(Advance.created_at >= period_start)
+        a_rows = aq.all()
+        a_ids = [int(r[0]) for r in a_rows]
+
+        adv_in_rem = 0.0
+        adv_out_rem = 0.0
+        if a_ids:
+            a_alloc = {
+                int(aid): _f(amt)
+                for aid, amt in session.query(
+                    AdvanceAllocation.advance_id,
+                    func.coalesce(func.sum(AdvanceAllocation.amount), 0),
+                )
+                .filter(AdvanceAllocation.advance_id.in_(a_ids), AdvanceAllocation.created_at <= cutoff)
+                .group_by(AdvanceAllocation.advance_id)
+                .all()
+            }
+            a_paid = {
+                int(aid): _f(amt)
+                for aid, amt in session.query(
+                    Payment.entity_id,
+                    func.coalesce(func.sum(Payment.amount), 0),
+                )
+                .filter(
+                    Payment.entity_type == "advance",
+                    Payment.entity_id.in_(a_ids),
+                    Payment.status != "voided",
+                    Payment.created_at <= cutoff,
+                )
+                .group_by(Payment.entity_id)
+                .all()
+            }
+            for aid, direction, amt in a_rows:
+                aid = int(aid)
+                rem = max(_f(amt) - a_alloc.get(aid, 0.0) - a_paid.get(aid, 0.0), 0.0)
+                if rem <= 0.005:
+                    continue
+                if (direction or "").lower() == "received":
+                    adv_in_rem += rem
+                elif (direction or "").lower() == "given":
+                    adv_out_rem += rem
+
+        return {
+            "as_of": cutoff,
+            "period_start": period_start,
+            "payable": round(payable_rem, 2),
+            "receivable": round(receivable_rem, 2),
+            "advance_in": round(adv_in_rem, 2),
+            "advance_out": round(adv_out_rem, 2),
+        }
 
     @staticmethod
     def get_last_closing(party_id: int, session=None) -> Optional[CustomerClosing]:
@@ -289,6 +579,8 @@ class ClosingService:
         if party.walkin_code:
             party_label = f"{party_label} ({party.walkin_code})"
 
+        rem_snap = ClosingService.compute_remaining_balances(party_id, as_of=period_end, session=session)
+
         return {
             "party_id": party_id,
             "party_name": party_label,
@@ -309,6 +601,12 @@ class ClosingService:
             "net_period_change": net_period_change,
             "closing_balance": closing_balance,
             "activity_count": activity_count,
+            "remaining_balances": {
+                "payable": rem_snap["payable"],
+                "receivable": rem_snap["receivable"],
+                "advance_in": rem_snap["advance_in"],
+                "advance_out": rem_snap["advance_out"],
+            },
             "details": {
                 "purchases": purchases_list,
                 "sales": sales_list,
@@ -316,6 +614,12 @@ class ClosingService:
                 "advance_in": adv_in_list,
                 "payments_in": pay_in_list,
                 "payments_out": pay_out_list,
+                "remaining_balances": {
+                    "payable": rem_snap["payable"],
+                    "receivable": rem_snap["receivable"],
+                    "advance_in": rem_snap["advance_in"],
+                    "advance_out": rem_snap["advance_out"],
+                },
             },
         }
 
