@@ -167,7 +167,7 @@ class CloudSyncEngine:
                 autoincrement=col.autoincrement if col.primary_key else False,
             ))
 
-        mirror = Table(table_name, cls._cloud_metadata, *columns)
+        mirror = Table(table_name, cls._cloud_metadata, *columns, extend_existing=True)
         engine = cls._get_cloud_engine()
         mirror.create(bind=engine, checkfirst=True)
         cls._ensure_mirror_columns(engine, table_name, model_class)
