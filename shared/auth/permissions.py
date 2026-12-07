@@ -32,12 +32,13 @@ WEIGH_ROLES = frozenset({"weigher", "admin", "pm"})          # may create ticket
 INTAKE_ROLES = frozenset({"admin", "pm", "cashier"})         # may verify, price, pay and finalize
 
 # Independent Warehouse & Custody workspace (quantity-only; isolated from sales/purchases/prices).
-# Only dedicated warehouse staff and Admin/PM may access it — cashiers and weighers cannot.
-WAREHOUSE_ROLES = frozenset({"warehouse", "admin", "pm"})
+# Warehouse staff, Cashiers (all actions audited for Admin), and Admin/PM may access it.
+# Weighers cannot access it. Destructive/admin actions (void, delete, audit log) stay Admin-only.
+WAREHOUSE_ROLES = frozenset({"warehouse", "cashier", "admin", "pm"})
 
 # Which workspaces each role may open (anything unlisted is treated like an admin).
 _WORKSPACES_BY_ROLE = {
-    "cashier": frozenset({"cashier"}),
+    "cashier": frozenset({"cashier", "warehouse"}),
     "weigher": frozenset({"weigher"}),
     "warehouse": frozenset({"warehouse"}),
 }

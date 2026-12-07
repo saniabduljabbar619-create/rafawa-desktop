@@ -296,6 +296,9 @@ class OrderSheetService:
                 raise ValueError(f"Only a draft or cancelled order can be deleted - this one is '{order.status}'. "
                                  "Revert it to draft (or correct it) first.")
             no = order.order_no
+            OrderPaymentService.void_order_payments_in_session(
+                s, cfg["pay"], oid, int(require_user_id()), f"Order {no} deleted"
+            )
             s.query(cfg["Item"]).filter(getattr(cfg["Item"], cfg["fk"]) == oid).delete(synchronize_session=False)
             s.query(OrderReview).filter(OrderReview.order_type == cfg["pay"], OrderReview.order_id == oid) \
                 .delete(synchronize_session=False)

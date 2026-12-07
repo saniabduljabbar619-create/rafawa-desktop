@@ -328,6 +328,175 @@ class WarehouseService:
             s.commit()
 
     @staticmethod
+    @require_admin
+    def delete_owner(owner_id: int, reason: str = "") -> Dict[str, Any]:
+        """
+        Admin-only customer/owner deletion in Warehouse & Custody.
+        - Refuses deleting the Company Stock account.
+        - Refuses deleting if available stock > 0 or unreturned borrows exist.
+        - If the owner has zero historical movements/borrows, hard-deletes the owner
+          and any 0-qty balance rows.
+        - If historical movements/borrows exist (immutable custody ledger), archives
+          (soft-deletes) the owner so history remains intact while removing them from
+          active lists.
+        Always writes an AuditLog entry so Admin can see who deleted what.
+        """
+        clean_reason = (reason or "").strip()[:255]
+        with get_session() as s:
+            owner = s.get(WarehouseOwner, int(owner_id))
+            if not owner:
+                raise ValueError("Warehouse owner not found.")
+            if owner.owner_type == "company":
+                raise ValueError("Cannot delete the default Company Stock account.")
+
+            rem = s.execute(
+                select(func.sum(WarehouseBalance.available_qty)).where(
+                    WarehouseBalance.owner_id == owner.id,
+                    WarehouseBalance.available_qty > 0,
+                )
+            ).scalar() or _ZERO
+            if Decimal(str(rem)) > _ZERO:
+                raise ValueError(
+                    f"Cannot delete '{owner.name}' because they still have available stock "
+                    f"({fmt_qty(rem)}) in the warehouse. Release or transfer all stock first."
+                )
+
+            open_brw = s.execute(
+                select(func.count(WarehouseBorrow.id)).where(
+                    WarehouseBorrow.owner_id == owner.id,
+                    WarehouseBorrow.is_voided.is_(False),
+                    WarehouseBorrow.status != "closed",
+                )
+            ).scalar() or 0
+            if open_brw > 0:
+                raise ValueError(
+                    f"Cannot delete '{owner.name}' because there are {open_brw} unreturned "
+                    f"company borrow obligation(s). Close or void them first."
+                )
+
+            has_moves = (s.execute(
+                select(func.count(WarehouseMovement.id)).where(
+                    or_(
+                        WarehouseMovement.owner_id == owner.id,
+                        WarehouseMovement.counterparty_owner_id == owner.id,
+                    )
+                )
+            ).scalar() or 0) > 0
+            has_borrows = (s.execute(
+                select(func.count(WarehouseBorrow.id)).where(
+                    WarehouseBorrow.owner_id == owner.id
+                )
+            ).scalar() or 0) > 0
+
+            owner_name = owner.name
+            owner_type = owner.owner_type
+            oid = int(owner.id)
+
+            if not has_moves and not has_borrows:
+                s.query(WarehouseBalance).filter(
+                    WarehouseBalance.owner_id == oid
+                ).delete(synchronize_session=False)
+                s.delete(owner)
+                mode = "hard"
+                summary = f"Deleted warehouse owner {owner_name!r} ({OWNER_TYPE_LABELS.get(owner_type, owner_type)})"
+            else:
+                owner.is_archived = True
+                owner.updated_at = datetime.utcnow()
+                mode = "archived"
+                summary = (
+                    f"Removed warehouse owner {owner_name!r} from active list "
+                    f"(archived to preserve custody ledger history)"
+                )
+            if clean_reason:
+                summary = f"{summary}: {clean_reason}"
+
+            AuditService.record(
+                "warehouse.owner_delete",
+                "warehouse_owner",
+                oid,
+                summary,
+                {"owner_name": owner_name, "owner_type": owner_type, "mode": mode, "reason": clean_reason},
+                session=s,
+            )
+            s.commit()
+            return {"ok": True, "owner_id": oid, "owner_name": owner_name, "mode": mode}
+
+    @staticmethod
+    @require_admin
+    def list_audit_logs(
+        limit: int = 300,
+        username: str = "",
+        action: str = "",
+        search: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Admin-only Warehouse Audit Log showing who did what (Cashier, Warehouse, Admin)."""
+        from database.models.audit_log import AuditLog
+        import json
+
+        action_labels = {
+            "warehouse.owner_create": "Add Owner",
+            "warehouse.owner_update": "Edit Owner",
+            "warehouse.owner_archive": "Archive Owner",
+            "warehouse.owner_restore": "Restore Owner",
+            "warehouse.owner_delete": "Delete Owner",
+            "warehouse.item_create": "Add Product",
+            "warehouse.item_update": "Edit Product",
+            "warehouse.item_archive": "Archive Product",
+            "warehouse.item_restore": "Restore Product",
+            "warehouse.receive": "Receive Stock",
+            "warehouse.release": "Release Stock",
+            "warehouse.borrow": "Company Borrow",
+            "warehouse.return_borrow": "Return Borrow",
+            "warehouse.transfer": "Transfer Stock",
+            "warehouse.void": "Admin Void / Reversal",
+        }
+        q_user = (username or "").strip().lower()
+        q_act = (action or "").strip().lower()
+        q_txt = (search or "").strip().lower()
+
+        with get_session() as s:
+            q = s.query(AuditLog).filter(AuditLog.action.like("warehouse.%"))
+            if q_act and q_act != "all":
+                q = q.filter(AuditLog.action == q_act)
+            rows = q.order_by(AuditLog.id.desc()).limit(max(1, min(int(limit), 2000))).all()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                uname = str(r.username or "system")
+                role = str(r.role or "-")
+                summary = str(r.summary or "")
+                if q_user and q_user not in uname.lower():
+                    continue
+                if q_txt and (
+                    q_txt not in uname.lower()
+                    and q_txt not in role.lower()
+                    and q_txt not in str(r.action or "").lower()
+                    and q_txt not in summary.lower()
+                ):
+                    continue
+                when_str = r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "-"
+                details = None
+                if r.details:
+                    try:
+                        details = json.loads(r.details)
+                    except Exception:
+                        details = r.details
+                out.append({
+                    "id": int(r.id),
+                    "when": r.created_at,
+                    "when_str": when_str,
+                    "user_id": r.user_id,
+                    "username": uname,
+                    "role": role,
+                    "action": str(r.action or ""),
+                    "action_label": action_labels.get(str(r.action or ""), str(r.action or "")),
+                    "entity_type": str(r.entity_type or ""),
+                    "entity_id": r.entity_id,
+                    "summary": summary,
+                    "details": details,
+                })
+            return out
+
+    @staticmethod
     @require_warehouse
     def list_owners(
         owner_type: Optional[str] = None,

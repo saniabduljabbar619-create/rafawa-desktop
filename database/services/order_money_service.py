@@ -132,12 +132,52 @@ class OrderMoneyService:
             if r.status == "voided":
                 return
             if r.status == "applied":
-                raise ValueError("This was applied to an order payment - void that payment on the order first.")
+                if r.applied_payment_id is not None:
+                    from database.models.order_payment import OrderPayment
+                    linked_pay = s.get(OrderPayment, int(r.applied_payment_id))
+                    if linked_pay is not None and linked_pay.status != "voided":
+                        raise ValueError("This was applied to an order payment - void that payment on the order first.")
+                else:
+                    raise ValueError(
+                        "This advance was marked as repaid/refunded - use Revert Repayment to restore its available balance first."
+                    )
             r.status, r.voided_at = "voided", datetime.now()
             r.voided_by_user_id, r.void_reason = int(require_user_id()), (reason or "").strip() or None
             AuditService.record("order_money.void", "order_money", int(r.id), f"Voided {_f(r.amount):,.2f}"
                                 + (f": {reason}" if reason else ""), session=s)
             s.commit()
+
+    @staticmethod
+    @require_admin
+    def revert_advance_repayment(money_id: int, reason: str = "") -> Dict[str, Any]:
+        """
+        Revert a direct cash/transfer advance repayment or refund (where status='applied'
+        and applied_payment_id is None) back to status='completed' so the advance balance
+        is restored exactly as it was before the repayment.
+        """
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A reason is required to revert an advance repayment.")
+        with get_session() as s:
+            r = s.get(OrderMoney, int(money_id))
+            if r is None:
+                raise ValueError("Advance entry not found.")
+            if r.status != "applied" or r.applied_payment_id is not None:
+                raise ValueError("Only a directly repaid/refunded advance (not applied to an order) can be reverted here.")
+            r.status = "completed"
+            r.order_id = None
+            r.applied_payment_id = None
+            r.note = f"[REPAYMENT REVERTED: {clean_reason}] " + (r.note or "")
+            AuditService.record(
+                "order_money.repay_revert",
+                "order_money",
+                int(r.id),
+                f"Reverted repayment of {_f(r.amount):,.2f}: {clean_reason}",
+                {"amount": _f(r.amount), "reason": clean_reason},
+                session=s,
+            )
+            s.commit()
+            return {"ok": True, "money_id": int(r.id), "restored_amount": _f(r.amount)}
 
     @staticmethod
     @require_role(*INTAKE_ROLES)

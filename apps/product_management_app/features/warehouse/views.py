@@ -633,6 +633,31 @@ class WarehouseOwnersView(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Cannot Archive Owner", str(exc))
 
+    def _delete_owner(self, owner: Dict[str, Any]):
+        reason, ok = QInputDialog.getText(
+            self,
+            f"Delete Customer / Owner — {owner['name']}",
+            f"Delete '{owner['name']}' from Warehouse & Custody?\n"
+            f"(Only allowed when available stock and open borrows are 0.)\n\n"
+            f"Optional audit reason:",
+        )
+        if not ok:
+            return
+        try:
+            res = WarehouseService.delete_owner(int(owner["id"]), reason=reason)
+            if res.get("mode") == "hard":
+                QMessageBox.information(self, "Deleted", f"'{owner['name']}' has been permanently deleted.")
+            else:
+                QMessageBox.information(
+                    self,
+                    "Removed from Active List",
+                    f"'{owner['name']}' had past custody movements, so they have been removed "
+                    f"from active lists while preserving the immutable movement ledger.",
+                )
+            self.refresh()
+        except Exception as exc:
+            QMessageBox.warning(self, "Cannot Delete Customer", str(exc))
+
     def _on_dbl_click(self, row: int, _col: int):
         if 0 <= row < len(self._rows):
             OwnerStatementDialog(int(self._rows[row]["id"]), self).exec_()
@@ -663,12 +688,12 @@ class WarehouseOwnersView(QWidget):
             b_ed.clicked.connect(lambda _=False, ow=o: self._edit_owner(ow))
             btns = [b_st, b_ed]
             if is_adm and o["owner_type"] != "company":
-                b_ar = QPushButton("Archive")
-                b_ar.setObjectName("whDanger")
-                b_ar.clicked.connect(lambda _=False, ow=o: self._archive_owner(ow))
-                btns.append(b_ar)
+                b_del = QPushButton("Delete")
+                b_del.setObjectName("whDanger")
+                b_del.clicked.connect(lambda _=False, ow=o: self._delete_owner(ow))
+                btns.append(b_del)
             self.tbl.setCellWidget(r, 5, _action_bar(*btns))
-        _fit_action_col(self.tbl, 5, 290)
+        _fit_action_col(self.tbl, 5, 300)
 
 
 # ------------------------------------------------------------------
@@ -903,3 +928,118 @@ class WarehouseItemsView(QWidget):
                 btns.append(b_ar)
             self.tbl.setCellWidget(r, 5, _action_bar(*btns))
         _fit_action_col(self.tbl, 5, 175)
+
+
+# ------------------------------------------------------------------
+# 7. WAREHOUSE AUDIT LOG (ADMIN ONLY — WHO DID WHAT)
+# ------------------------------------------------------------------
+class WarehouseAuditLogView(QWidget):
+    """Admin-only view showing every Warehouse action with staff username, role, and timestamp."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("whRoot")
+        self.setStyleSheet(WAREHOUSE_STYLE)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 14)
+        root.setSpacing(12)
+
+        top = QHBoxLayout()
+        hdr = QVBoxLayout()
+        t = QLabel("Warehouse Audit Log (Admin)")
+        t.setObjectName("whTitle")
+        s = QLabel("Complete accountability trail of every Warehouse action by Cashiers, Warehouse Staff, and Admins.")
+        s.setObjectName("whSub")
+        hdr.addWidget(t)
+        hdr.addWidget(s)
+        top.addLayout(hdr, 1)
+
+        if not _is_admin():
+            root.addLayout(top)
+            msg = QLabel("Administrator access is required to view the Warehouse Audit Log.")
+            msg.setObjectName("whSub")
+            msg.setStyleSheet("padding: 24px; font-size: 14px; font-weight: 700; color: #991b1b;")
+            root.addWidget(msg)
+            root.addStretch(1)
+            return
+
+        b_csv = QPushButton("Export CSV")
+        b_csv.setObjectName("whGhost")
+        b_csv.clicked.connect(self._export_csv)
+        b_ref = QPushButton("Refresh")
+        b_ref.setObjectName("whGhost")
+        b_ref.clicked.connect(self.refresh)
+        top.addWidget(b_csv)
+        top.addWidget(b_ref)
+        root.addLayout(top)
+
+        flt = QHBoxLayout()
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("Search by staff username, role, action, or summary...")
+        self.ed_search.textChanged.connect(self.refresh)
+
+        self.cb_action = QComboBox()
+        self.cb_action.addItem("All Actions", "all")
+        for act_key, act_lbl in [
+            ("warehouse.receive", "Receive Stock"),
+            ("warehouse.release", "Release Stock"),
+            ("warehouse.borrow", "Company Borrow"),
+            ("warehouse.return_borrow", "Return Borrow"),
+            ("warehouse.transfer", "Transfer Stock"),
+            ("warehouse.void", "Admin Void / Reversal"),
+            ("warehouse.owner_create", "Add Owner"),
+            ("warehouse.owner_update", "Edit Owner"),
+            ("warehouse.owner_delete", "Delete Owner"),
+            ("warehouse.item_create", "Add Product"),
+            ("warehouse.item_update", "Edit Product"),
+        ]:
+            self.cb_action.addItem(act_lbl, act_key)
+        self.cb_action.currentIndexChanged.connect(self.refresh)
+
+        flt.addWidget(self.ed_search, 2)
+        flt.addWidget(self.cb_action)
+        root.addLayout(flt)
+
+        self.tbl = QTableWidget()
+        _setup_table(
+            self.tbl,
+            ["Date & Time", "Staff (User)", "Role", "Action", "Summary"],
+            stretch_col=4,
+        )
+        root.addWidget(self.tbl, 1)
+
+        self._rows: List[Dict[str, Any]] = []
+        self.refresh()
+
+    def _export_csv(self):
+        import csv
+        path, _ = QFileDialog.getSaveFileName(self, "Export Warehouse Audit Log CSV", "Warehouse_Audit_Log.csv", "CSV Files (*.csv)")
+        if not path:
+            return
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(["Date & Time", "Staff", "Role", "Action", "Summary"])
+            for r in self._rows:
+                w.writerow([r["when_str"], r["username"], r["role"], r["action_label"], r["summary"]])
+        QMessageBox.information(self, "Exported", f"Saved audit log CSV to:\n{path}")
+
+    def refresh(self):
+        if not _is_admin():
+            return
+        self._rows = WarehouseService.list_audit_logs(
+            limit=500,
+            action=self.cb_action.currentData() or "",
+            search=self.ed_search.text(),
+        )
+        self.tbl.setRowCount(len(self._rows))
+        for r, row in enumerate(self._rows):
+            vals = [
+                row["when_str"],
+                row["username"],
+                row["role"].title(),
+                row["action_label"],
+                row["summary"],
+            ]
+            for c, v in enumerate(vals):
+                self.tbl.setItem(r, c, QTableWidgetItem(v))

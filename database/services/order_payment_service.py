@@ -184,6 +184,72 @@ class OrderPaymentService:
             ]
 
     @staticmethod
+    def _restore_linked_advances(session, payment_id: int) -> tuple[List[int], float]:
+        """Restore any OrderMoney advance rows applied to this payment back to available ('completed')."""
+        from database.models.order_money import OrderMoney
+        linked = (
+            session.query(OrderMoney)
+            .filter(
+                OrderMoney.applied_payment_id == int(payment_id),
+                OrderMoney.status == "applied",
+            )
+            .all()
+        )
+        restored_ids: List[int] = []
+        restored_amt = 0.0
+        for adv in linked:
+            adv.status = "completed"
+            adv.applied_payment_id = None
+            adv.order_id = None
+            restored_ids.append(int(adv.id))
+            restored_amt += float(adv.amount or 0.0)
+        return restored_ids, round(restored_amt, 2)
+
+    @staticmethod
+    def void_order_payments_in_session(
+        session,
+        order_type: str,
+        order_id: int,
+        voided_by_user_id: int,
+        reason: str,
+    ) -> Dict:
+        """
+        Void all active OrderPayment rows on an order (e.g. when reverting or cancelling)
+        and restore any linked OrderMoney advances back to available ('completed') in the
+        same transaction so every balance returns to its exact pre-order state.
+        """
+        active_pays = (
+            session.query(OrderPayment)
+            .filter(
+                OrderPayment.order_type == order_type,
+                OrderPayment.order_id == int(order_id),
+                OrderPayment.status != "voided",
+            )
+            .all()
+        )
+        voided_count = 0
+        voided_total = 0.0
+        restored_ids: List[int] = []
+        restored_amt = 0.0
+        now = datetime.now()
+        for pay in active_pays:
+            pay.status = "voided"
+            pay.voided_at = now
+            pay.voided_by_user_id = int(voided_by_user_id)
+            pay.void_reason = reason
+            voided_count += 1
+            voided_total += float(pay.amount or 0.0)
+            r_ids, r_amt = OrderPaymentService._restore_linked_advances(session, int(pay.id))
+            restored_ids.extend(r_ids)
+            restored_amt += r_amt
+        return {
+            "voided_payments": voided_count,
+            "voided_amount": round(voided_total, 2),
+            "restored_advance_ids": restored_ids,
+            "restored_advance_amount": round(restored_amt, 2),
+        }
+
+    @staticmethod
     def void_payment(payment_id: int, voided_by_user_id: int, reason: str = "") -> Dict:
         """
         Deliberately stricter than the main Payment table's void_payment:
@@ -191,7 +257,13 @@ class OrderPaymentService:
         payments are large, infrequent, high-value transactions - a void
         without an explained reason leaves a real gap in exactly the
         history that matters most for these.
+
+        If this payment came from an applied OrderMoney advance, that advance
+        is atomically restored to status='completed' (available) so the partner's
+        advance balance returns to what it was before the payment was applied.
         """
+        from database.services.audit_service import AuditService
+
         payment_id = int(payment_id or 0)
         voided_by_user_id = int(voided_by_user_id or 0)
         reason = (reason or "").strip()
@@ -206,11 +278,44 @@ class OrderPaymentService:
             if not pay:
                 raise ValueError("Payment not found.")
             if pay.status == "voided":
-                return {"ok": True, "payment_id": payment_id, "already_voided": True}
+                # Self-heal any legacy advance still stuck as 'applied' for an already-voided payment
+                restored_ids, restored_amt = OrderPaymentService._restore_linked_advances(s, payment_id)
+                return {
+                    "ok": True,
+                    "payment_id": payment_id,
+                    "already_voided": True,
+                    "restored_advance_ids": restored_ids,
+                    "restored_advance_amount": restored_amt,
+                }
 
             pay.status = "voided"
             pay.voided_at = datetime.now()
             pay.voided_by_user_id = voided_by_user_id
             pay.void_reason = reason
+            restored_ids, restored_amt = OrderPaymentService._restore_linked_advances(s, payment_id)
 
-        return {"ok": True, "payment_id": payment_id}
+            summary = f"Voided {pay.order_type}#{pay.order_id} payment {float(pay.amount or 0):,.2f}: {reason}"
+            if restored_ids:
+                summary += f" (restored advance #{restored_ids[0]}: {restored_amt:,.2f})"
+            AuditService.record(
+                "order_payment.void",
+                "order_payment",
+                payment_id,
+                summary,
+                {
+                    "order_type": pay.order_type,
+                    "order_id": int(pay.order_id),
+                    "amount": float(pay.amount or 0),
+                    "reason": reason,
+                    "restored_advance_ids": restored_ids,
+                    "restored_advance_amount": restored_amt,
+                },
+                session=s,
+            )
+
+        return {
+            "ok": True,
+            "payment_id": payment_id,
+            "restored_advance_ids": restored_ids,
+            "restored_advance_amount": restored_amt,
+        }

@@ -174,35 +174,81 @@ def test_stock_transfer_and_admin_void_reversals():
 
 
 def test_role_permissions_and_workspace_isolation():
-    """Only Admin/PM and dedicated Warehouse role access Warehouse; Cashier & Weigher are blocked."""
+    """Admin/PM, Warehouse staff, and Cashiers (audited) access Warehouse; Weigher is blocked."""
     assert workspace_allowed("admin", "warehouse") is True
     assert workspace_allowed("pm", "warehouse") is True
     assert workspace_allowed("warehouse", "warehouse") is True
+    assert workspace_allowed("cashier", "warehouse") is True
     assert workspace_allowed("warehouse", "pm") is False
     assert workspace_allowed("warehouse", "cashier") is False
     assert workspace_allowed("warehouse", "weigher") is False
-    assert workspace_allowed("cashier", "warehouse") is False
     assert workspace_allowed("weigher", "warehouse") is False
 
     # Admin can create a warehouse-role user
     wh_uid = UserAdminService.create_user(username="storekeeper1", password="password123", role_name="warehouse")
     assert wh_uid > 0
 
-    # Warehouse user can perform custody operations, but CANNOT void movements
+    # Warehouse user can perform custody operations, but CANNOT void movements or delete owners
     set_session(UserSession(user_id=wh_uid, username="storekeeper1", role="warehouse"))
     oid = WarehouseService.create_owner(owner_type="farmer", name="Farmer Z")
     iid = WarehouseService.create_item(name="Sorghum", category="Grains & Crops", default_unit="Bags")
     recv = WarehouseService.receive_product(owner_id=oid, item_id=iid, quantity=50, unit="Bags")
     with pytest.raises(PermissionDenied):
         WarehouseService.void_movement(recv["movement_id"], reason="Unauthorized attempt")
+    with pytest.raises(PermissionDenied):
+        WarehouseService.delete_owner(oid, reason="Unauthorized delete")
 
-    # Cashier and Weigher are completely blocked from WarehouseService
-    for blocked_role in ("cashier", "weigher"):
-        set_session(UserSession(user_id=99, username=blocked_role, role=blocked_role))
-        with pytest.raises(PermissionDenied):
-            WarehouseService.dashboard_summary()
-        with pytest.raises(PermissionDenied):
-            WarehouseService.list_owners()
+    # Cashier CAN operate in Warehouse, and every action is audited for Admin,
+    # while destructive Admin actions (void, delete, audit log view) stay blocked for Cashier.
+    set_session(UserSession(user_id=98, username="cashier_musa", role="cashier"))
+    c_oid = WarehouseService.create_owner(owner_type="other_customer", name="Cashier Added Customer")
+    WarehouseService.receive_product(owner_id=c_oid, item_id=iid, quantity=10, unit="Bags")
+    with pytest.raises(PermissionDenied):
+        WarehouseService.delete_owner(c_oid, reason="Cashier cannot delete")
+    with pytest.raises(PermissionDenied):
+        WarehouseService.list_audit_logs()
+
+    # Weigher is completely blocked from WarehouseService
+    set_session(UserSession(user_id=99, username="weigher", role="weigher"))
+    with pytest.raises(PermissionDenied):
+        WarehouseService.dashboard_summary()
+    with pytest.raises(PermissionDenied):
+        WarehouseService.list_owners()
+
+    # Switch back to Admin: verify Admin can inspect Audit Log showing cashier_musa's actions
+    set_session(UserSession(user_id=1, username="admin", role="admin"))
+    logs = WarehouseService.list_audit_logs(username="cashier_musa")
+    assert len(logs) >= 2
+    assert any(l["action"] == "warehouse.owner_create" and l["role"] == "cashier" for l in logs)
+    assert any(l["action"] == "warehouse.receive" and l["role"] == "cashier" for l in logs)
+
+
+def test_warehouse_customer_deletion_rules_and_audit():
+    """Admin can delete unused owners (hard delete) or zero-balance owners with history (archived); blocks non-zero."""
+    comp_id = WarehouseService.ensure_default_company_owner()
+    with pytest.raises(ValueError, match="Company Stock"):
+        WarehouseService.delete_owner(comp_id)
+
+    # 1. Unused customer -> hard deleted
+    unused_id = WarehouseService.create_owner(owner_type="farmer", name="Mistake Farmer")
+    res_hard = WarehouseService.delete_owner(unused_id, reason="Duplicate entry")
+    assert res_hard["mode"] == "hard"
+    assert all(o["id"] != unused_id for o in WarehouseService.list_owners(include_archived=True))
+
+    # 2. Customer with active stock -> blocked until stock is released
+    active_id = WarehouseService.create_owner(owner_type="farmer", name="Active Farmer")
+    item_id = WarehouseService.create_item(name="Millet", category="Grains & Crops", default_unit="Bags")
+    WarehouseService.receive_product(owner_id=active_id, item_id=item_id, quantity=20, unit="Bags")
+    with pytest.raises(ValueError, match="still have available stock"):
+        WarehouseService.delete_owner(active_id)
+
+    # 3. Release all stock -> delete archives owner (preserving immutable movement ledger) and logs audit
+    WarehouseService.release_product(owner_id=active_id, item_id=item_id, quantity=20, unit="Bags")
+    res_arch = WarehouseService.delete_owner(active_id, reason="Account closed")
+    assert res_arch["mode"] == "archived"
+    assert all(o["id"] != active_id for o in WarehouseService.list_owners(include_archived=False))
+    del_logs = WarehouseService.list_audit_logs(action="warehouse.owner_delete")
+    assert len(del_logs) >= 2
 
 
 def test_importable_contacts_copies_without_linking():

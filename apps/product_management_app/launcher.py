@@ -402,17 +402,14 @@ class LauncherView(QWidget):
         self.card_cashier.setVisible(workspace_allowed(role, "cashier"))
         self.card_weigher.setVisible(workspace_allowed(role, "weigher"))
         self.card_warehouse.setVisible(workspace_allowed(role, "warehouse"))
-        if role == "cashier":
-            # Auto-route immediately - a cashier never sees this screen
-            # at all, matching the existing, already-correct behavior.
-            self.workspace_selected.emit("cashier")
-            return
+        # Cashiers can open both Cashier and Warehouse & Custody (all actions audited),
+        # so they now choose between those two cards on the Launcher.
         if role == "weigher":
-            # Same for a weigher: straight to the Weigher workspace.
+            # Weigher only has one workspace: straight to the Weigher workspace.
             self.workspace_selected.emit("weigher")
             return
         if role == "warehouse":
-            # Same for warehouse staff: straight to the Warehouse & Custody workspace.
+            # Dedicated warehouse staff only has one workspace: straight to Warehouse & Custody.
             self.workspace_selected.emit("warehouse")
             return
 

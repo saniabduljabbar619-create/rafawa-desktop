@@ -1302,6 +1302,7 @@ class PartnerProfilePage(QWidget):
         act_edit = menu.addAction("Edit Order / Prices")
         act_fin = menu.addAction("Finalize Order") if o["status"] != "confirmed" else None
         act_pay = menu.addAction("Make Payment") if o["status"] != "cancelled" else None
+        act_rev = menu.addAction("Revert to Draft (Admin)") if (self.is_admin and o["status"] in ("in_transit", "confirmed")) else None
         act_slip = menu.addAction("View / Print Slip")
         chosen = menu.exec_(tbl.viewport().mapToGlobal(pos))
         if chosen == act_edit:
@@ -1310,8 +1311,28 @@ class PartnerProfilePage(QWidget):
             self._on_finalize_clicked(o)
         elif act_pay and chosen == act_pay:
             self._on_pay_clicked(o)
+        elif act_rev and chosen == act_rev:
+            self._on_revert_order_clicked(o)
         elif chosen == act_slip:
             self._on_slip_clicked(o)
+
+    def _on_revert_order_clicked(self, o: Dict[str, Any]):
+        if QMessageBox.question(
+            self,
+            f"Revert {o['order_no']} to Draft",
+            f"Revert {o['order_no']} back to Draft?\n\n"
+            "• All stock movements from dispatch/confirmation will be reversed.\n"
+            "• Any payments on this order will be voided, and applied advances will be restored to available balance.\n"
+            "• Partner balances will return to their pre-order state.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        try:
+            OrderSheetService.revert(o["kind"], int(o["id"]))
+            self.reload()
+        except Exception as e:
+            QMessageBox.critical(self, "Revert Failed", str(e))
 
     def _on_void_selected_advance(self):
         r = self.adv_table.currentRow()
@@ -1319,8 +1340,28 @@ class PartnerProfilePage(QWidget):
             QMessageBox.information(self, "Void Advance", "Select an advance row first.")
             return
         a = self._advances[r]
+        if a["status"] == "applied" and not a.get("applied_payment_id"):
+            reason, ok = QInputDialog.getText(
+                self,
+                "Revert Advance Repayment",
+                f"Advance #{a['id']} ({money(a['amount'])}) was marked repaid/refunded.\n"
+                f"Enter a reason to revert this repayment and restore the available advance balance:",
+            )
+            if not ok or not reason.strip():
+                return
+            try:
+                OrderMoneyService.revert_advance_repayment(int(a["id"]), reason=reason.strip())
+                self.reload()
+            except Exception as e:
+                QMessageBox.critical(self, "Revert Failed", str(e))
+            return
         if a["status"] != "completed":
-            QMessageBox.warning(self, "Void Advance", "Only an available (unapplied) advance can be voided.")
+            QMessageBox.warning(
+                self,
+                "Void Advance",
+                "This advance was applied to an order payment. Void that payment in the Payments tab first "
+                "(voiding the payment will automatically restore this advance balance).",
+            )
             return
         reason, ok = QInputDialog.getText(self, "Void Advance", f"Reason for voiding Advance #{a['id']} ({money(a['amount'])}):")
         if not ok or not reason.strip():

@@ -379,7 +379,7 @@ class OrderSheetPage(QWidget):
         self.btn_go.setVisible(False)                 # the big button beside the steps does this - one place only
         self.btn_fill.setVisible(st == "in_transit")
         self.btn_confirm.setVisible(False)
-        self.btn_revert.setVisible(adm and st == "in_transit")
+        self.btn_revert.setVisible(adm and st in ("in_transit", "confirmed"))
         self.btn_cancel.setVisible(adm and st == "draft")
         self.btn_correct.setVisible(adm and st == "confirmed")
         self._render_next()
@@ -704,8 +704,9 @@ class OrderSheetPage(QWidget):
 
     def _revert(self) -> None:
         if QMessageBox.question(self, "Revert to draft", "Take this order back to a draft? "
-                                + ("The stock taken at dispatch is put back. " if self.kind == "sales" else "")
-                                + "Anything entered for the delivery is cleared.",
+                                "All stock movements from dispatch/confirmation will be reversed, "
+                                "confirmation figures cleared, and any order payments voided "
+                                "(with applied advances restored to available balance).",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:

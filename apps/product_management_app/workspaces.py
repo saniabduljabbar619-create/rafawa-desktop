@@ -67,6 +67,7 @@ def build_workspaces() -> Dict[str, WorkspaceSpec]:
         WarehouseOwnersView,
         WarehouseHistoryView,
         WarehouseItemsView,
+        WarehouseAuditLogView,
     )
 
     # 👑 THE ANCHOR BLUEPRINTS: Import the completed executive analytics and valuation dashboards
@@ -233,6 +234,7 @@ def build_workspaces() -> Dict[str, WorkspaceSpec]:
             SidebarItem(label="Owners & Statements", route="warehouse.owners"),
             SidebarItem(label="Movement History", route="warehouse.history"),
             SidebarItem(label="Products Catalog", route="warehouse.items"),
+            SidebarItem(label="Audit Log (Admin)", route="warehouse.audit"),
         ],
         routes={
             "warehouse.dashboard": lambda: WarehouseDashboardView(),
@@ -241,6 +243,7 @@ def build_workspaces() -> Dict[str, WorkspaceSpec]:
             "warehouse.owners": lambda: WarehouseOwnersView(),
             "warehouse.history": lambda: WarehouseHistoryView(),
             "warehouse.items": lambda: WarehouseItemsView(),
+            "warehouse.audit": lambda: WarehouseAuditLogView(),
         },
         default_route="warehouse.dashboard",
         title_map={
@@ -250,6 +253,7 @@ def build_workspaces() -> Dict[str, WorkspaceSpec]:
             "warehouse.owners": "Warehouse • Owners & Statements",
             "warehouse.history": "Warehouse • Stock Movement History",
             "warehouse.items": "Warehouse • Products Catalog (Quantity-Only)",
+            "warehouse.audit": "Warehouse • Audit Log (Admin)",
         },
     )
 

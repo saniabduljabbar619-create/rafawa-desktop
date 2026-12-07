@@ -291,18 +291,18 @@ class SalesOrderService:
     # ------------------------------------------------------------------
     @staticmethod
     def revert_to_draft(sales_order_id: int, reverted_by_user_id: int) -> Dict[str, Any]:
+        from database.services.order_payment_service import OrderPaymentService
         sales_order_id = int(sales_order_id or 0)
+        reverted_by_user_id = int(reverted_by_user_id or 0)
 
         with get_session() as s:
             order = s.get(SalesOrder, sales_order_id)
             if order is None:
                 raise ValueError("Sales Order not found.")
-            if order.status != "in_transit":
+            if order.status not in ("in_transit", "confirmed"):
                 raise ValueError(
-                    f"Can only revert an in-transit order back to draft - "
-                    f"this order is currently '{order.status}'. A confirmed "
-                    f"order has real returns already recorded too; reverting "
-                    f"that safely needs a different, explicit operation."
+                    f"Can only revert an in-transit or confirmed order back to draft - "
+                    f"this order is currently '{order.status}'."
                 )
 
             items = s.query(SalesOrderItem).filter(
@@ -312,20 +312,22 @@ class SalesOrderService:
 
             removed_movements = 0
             if item_ids:
+                # Reverse ALL stock movements tied to this order (both dispatch sale_out AND
+                # any confirmation sale_return_in) so inventory returns to its exact pre-order level.
                 removed_movements = (
                     s.query(StockMovement)
                     .filter(
                         StockMovement.reference_type == "sales_order_item",
                         StockMovement.reference_id.in_(item_ids),
-                        StockMovement.movement_type == "sale_out",
                     )
                     .delete(synchronize_session=False)
                 )
 
-            # Clear any partial confirmation progress too - reverting to
-            # draft means genuinely starting the dispatch process over,
-            # so whatever feedback was saved no longer applies to
-            # whatever gets dispatched next.
+            # Void any active payments on this order and restore linked advances to 'completed'
+            pay_res = OrderPaymentService.void_order_payments_in_session(
+                s, "sales_order", sales_order_id, reverted_by_user_id, "Sales Order reverted to draft"
+            )
+
             for it in items:
                 it.company_weight_kg = None
                 it.company_qty_bags = None
@@ -339,10 +341,16 @@ class SalesOrderService:
             order.status = "draft"
             order.dispatched_by_user_id = None
             order.dispatched_at = None
+            order.confirmed_by_user_id = None
+            order.confirmed_at = None
+            order.final_total_amount = None
 
         return {
-            "ok": True, "sales_order_id": sales_order_id, "status": "draft",
+            "ok": True,
+            "sales_order_id": sales_order_id,
+            "status": "draft",
             "stock_movements_reversed": removed_movements,
+            **pay_res,
         }
 
     # ------------------------------------------------------------------
@@ -556,13 +564,19 @@ class SalesOrderService:
                     f"at that point needs an explicit reversal, not a simple cancel."
                 )
 
+            from database.services.order_payment_service import OrderPaymentService
+            pay_res = OrderPaymentService.void_order_payments_in_session(
+                s, "sales_order", sales_order_id, cancelled_by_user_id,
+                f"Sales Order cancelled{': ' + reason if reason else ''}",
+            )
+
             order.status = "cancelled"
             order.cancelled_by_user_id = cancelled_by_user_id
             order.cancelled_at = datetime.now()
             if reason:
                 order.notes = ((order.notes or "") + f"\nCancelled: {reason}").strip()
 
-        return {"ok": True, "sales_order_id": sales_order_id, "status": "cancelled"}
+        return {"ok": True, "sales_order_id": sales_order_id, "status": "cancelled", **pay_res}
 
     # ------------------------------------------------------------------
     # "In Transit" - a derived view, not a stock bucket. Every order

@@ -207,21 +207,42 @@ class PurchaseOrderService:
     # ------------------------------------------------------------------
     @staticmethod
     def revert_to_draft(purchase_order_id: int, reverted_by_user_id: int) -> Dict[str, Any]:
+        from database.services.order_payment_service import OrderPaymentService
         purchase_order_id = int(purchase_order_id or 0)
+        reverted_by_user_id = int(reverted_by_user_id or 0)
 
         with get_session() as s:
             order = s.get(PurchaseOrder, purchase_order_id)
             if order is None:
                 raise ValueError("Purchase Order not found.")
-            if order.status != "in_transit":
+            if order.status not in ("in_transit", "confirmed"):
                 raise ValueError(
-                    f"Can only revert an in-transit order back to draft - "
+                    f"Can only revert an in-transit or confirmed order back to draft - "
                     f"this order is currently '{order.status}'."
                 )
 
             items = s.query(PurchaseOrderItem).filter(
                 PurchaseOrderItem.purchase_order_id == purchase_order_id
             ).all()
+            item_ids = [it.id for it in items]
+
+            removed_movements = 0
+            if item_ids:
+                # Reverse any purchase_in stock movements created upon confirmation
+                removed_movements = (
+                    s.query(StockMovement)
+                    .filter(
+                        StockMovement.reference_type == "purchase_order_item",
+                        StockMovement.reference_id.in_(item_ids),
+                    )
+                    .delete(synchronize_session=False)
+                )
+
+            # Void any active payments on this order and restore linked advances to 'completed'
+            pay_res = OrderPaymentService.void_order_payments_in_session(
+                s, "purchase_order", purchase_order_id, reverted_by_user_id, "Purchase Order reverted to draft"
+            )
+
             for it in items:
                 it.received_weight_kg = None
                 it.received_qty_bags = None
@@ -235,8 +256,17 @@ class PurchaseOrderService:
             order.status = "draft"
             order.dispatched_by_user_id = None
             order.dispatched_at = None
+            order.confirmed_by_user_id = None
+            order.confirmed_at = None
+            order.final_total_amount = None
 
-        return {"ok": True, "purchase_order_id": purchase_order_id, "status": "draft"}
+        return {
+            "ok": True,
+            "purchase_order_id": purchase_order_id,
+            "status": "draft",
+            "stock_movements_reversed": removed_movements,
+            **pay_res,
+        }
 
     # ------------------------------------------------------------------
     # SAVE CONFIRMATION PROGRESS - what's been verified so far, without
@@ -451,13 +481,19 @@ class PurchaseOrderService:
                     f"Cannot cancel - this order is already '{order.status}'."
                 )
 
+            from database.services.order_payment_service import OrderPaymentService
+            pay_res = OrderPaymentService.void_order_payments_in_session(
+                s, "purchase_order", purchase_order_id, cancelled_by_user_id,
+                f"Purchase Order cancelled{': ' + reason if reason else ''}",
+            )
+
             order.status = "cancelled"
             order.cancelled_by_user_id = cancelled_by_user_id
             order.cancelled_at = datetime.now()
             if reason:
                 order.notes = ((order.notes or "") + f"\nCancelled: {reason}").strip()
 
-        return {"ok": True, "purchase_order_id": purchase_order_id, "status": "cancelled"}
+        return {"ok": True, "purchase_order_id": purchase_order_id, "status": "cancelled", **pay_res}
 
     # ------------------------------------------------------------------
     # "In Transit" - a derived view, every order marked in_transit but
