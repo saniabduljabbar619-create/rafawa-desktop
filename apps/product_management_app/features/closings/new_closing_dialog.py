@@ -94,9 +94,14 @@ class NewClosingDialog(QDialog):
             return
 
         name = self.calc_data.get("party_name", "Customer")
-        p_start = self.calc_data.get("period_start")
-        p_str = p_start.strftime("%Y-%m-%d %H:%M") if hasattr(p_start, "strftime") else str(p_start)[:16]
-        self.lbl_head.setText(f"<b>Closing Calculation for {name}</b><br><span style='font-size: 12px; color: #475569;'>Period since: {p_str} &rarr; Now</span>")
+        rem = self.calc_data.get("remaining_balances") or {}
+        now_str = self.calc_data.get("period_end")
+        now_fmt = now_str.strftime("%Y-%m-%d %H:%M") if hasattr(now_str, "strftime") else str(now_str)[:16]
+        self.lbl_head.setText(
+            f"<b>KPI Balance Snapshot for {name}</b><br>"
+            f"<span style='font-size: 12px; color: #475569;'>"
+            f"Exact live balances left from Customer Profile KPI cards as of {now_fmt}</span>"
+        )
 
         # Clear old widgets
         while self.box_lay.count():
@@ -105,13 +110,13 @@ class NewClosingDialog(QDialog):
                 item.widget().deleteLater()
 
         grid_lay = QVBoxLayout()
-        grid_lay.setSpacing(8)
+        grid_lay.setSpacing(10)
 
         def add_line(label: str, val_str: str, bold: bool = False, color: str = "#0f172a"):
             row = QHBoxLayout()
-            row.setContentsMargins(0, 2, 0, 2)
-            f_size = "14px" if bold else "13px"
-            f_weight = "bold" if bold else "normal"
+            row.setContentsMargins(0, 4, 0, 4)
+            f_size = "15px" if bold else "14px"
+            f_weight = "bold" if bold else "600"
             l = QLabel(label)
             l.setStyleSheet(f"font-size: {f_size}; font-weight: {f_weight}; color: {color}; border: none; background: transparent;")
             r = QLabel(val_str)
@@ -122,35 +127,15 @@ class NewClosingDialog(QDialog):
             row.addWidget(r)
             grid_lay.addLayout(row)
 
-        open_bal = self.calc_data.get("opening_balance", 0)
-        purch = self.calc_data.get("total_purchases", 0)
-        sales = self.calc_data.get("total_sales", 0)
-        adv_out = self.calc_data.get("total_advance_out", 0)
-        adv_in = self.calc_data.get("total_advance_in", 0)
-        pay_in = self.calc_data.get("total_payments_in", 0)
-        pay_out = self.calc_data.get("total_payments_out", 0)
-        net_chg = self.calc_data.get("net_period_change", 0)
-        close_bal = self.calc_data.get("closing_balance", 0)
+        pay_left = float(rem.get("payable") or 0.0)
+        rec_left = float(rem.get("receivable") or 0.0)
+        ain_left = float(rem.get("advance_in") or 0.0)
+        aout_left = float(rem.get("advance_out") or 0.0)
 
-        add_line("Opening Balance (Bude Balance):", _money(open_bal))
-        add_line("Purchases Delivered (Sayayya):", _money(purch))
-        add_line("Sales Bought (Sayarwa):", _money(sales))
-        add_line("Advance OUT (Kudin Gaba da aka Ba shi):", _money(adv_out))
-        add_line("Advance IN (Kudin Gaba da aka Karba):", _money(adv_in))
-        add_line("Payments IN (Kudin da aka Karba):", _money(pay_in))
-        add_line("Payments OUT (Kudin da aka Biya shi):", _money(pay_out))
-
-        div = QFrame()
-        div.setFrameShape(QFrame.HLine)
-        div.setFrameShadow(QFrame.Plain)
-        div.setStyleSheet("border: none; border-top: 1px solid #cbd5e1; margin: 4px 0px;")
-        grid_lay.addWidget(div)
-
-        add_line("Net Period Activity (Canji):", _money(net_chg), bold=True, color="#1e3a8a")
-
-        bal_color = "#dc2626" if close_bal > 0.005 else ("#059669" if close_bal < -0.005 else "#0f172a")
-        bal_text = _money(close_bal) + (" (Customer Owes)" if close_bal > 0.005 else (" (We Owe)" if close_bal < -0.005 else " (Settled)"))
-        add_line("Final Closing Balance (Rufe Balance):", bal_text, bold=True, color=bal_color)
+        add_line("Payables Left (Bashi da ake bin mu):", _money(pay_left), bold=True, color="#dc2626" if pay_left > 0.005 else "#64748b")
+        add_line("Receivables Left (Bashi da muke bi):", _money(rec_left), bold=True, color="#2563eb" if rec_left > 0.005 else "#64748b")
+        add_line("Advance IN Left (Kudin Gaba da aka Karba):", _money(ain_left), bold=True, color="#059669" if ain_left > 0.005 else "#64748b")
+        add_line("Advance OUT Left (Kudin Gaba da aka Ba shi):", _money(aout_left), bold=True, color="#7c3aed" if aout_left > 0.005 else "#64748b")
 
         self.box_lay.addLayout(grid_lay)
 

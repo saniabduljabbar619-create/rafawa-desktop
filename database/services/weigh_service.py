@@ -385,9 +385,15 @@ class WeighService:
             if len(empties) == len(t.lines) or not t.lines:
                 raise ValueError("Record at least one round before finishing.")
             unpriced = [ln.product.name if ln.product else "a product" for ln in t.lines
-                        if ln.rounds and _f(ln.unit_price) <= 0]
+                        if ln.rounds and _f(ln.weigher_price if ln.weigher_price is not None else ln.unit_price) <= 0]
             if unpriced:
                 raise ValueError("Set the price per kg before submitting: " + ", ".join(unpriced) + ".")
+            for ln in t.lines:
+                if ln.rounds:
+                    if ln.weigher_price is None and ln.unit_price is not None:
+                        ln.weigher_price = ln.unit_price
+                    elif ln.unit_price is None and ln.weigher_price is not None:
+                        ln.unit_price = ln.weigher_price
             t.status = "submitted"
             t.submitted_at = datetime.now()
             t.receipt_type = receipt_type
@@ -395,7 +401,7 @@ class WeighService:
             AuditService.record("weigh.submit", "weigh_ticket", int(t.id),
                                 f"{t.ticket_no} submitted: {tb:g} bags, {tk:,.2f} kg", session=s)
             s.commit()
-        return WeighService.get_ticket(ticket_id)
+        return WeighService.get_ticket(ticket_id, for_weigher=True)
 
     @staticmethod
     @require_role(*ANY_STAFF)
@@ -614,9 +620,20 @@ class WeighService:
                 pur = s.get(Purchase, int(t.purchase_id))
                 n = PurchaseAdjustmentService._purchase_balance(s, pur) if pur is not None else None
             if n is not None:
-                payment = {"status": "Paid" if n["balance"] <= 0.005 else ("Part paid" if n["paid"] > 0.005 else "Unpaid"),
-                           "paid": round(n["paid"], 2), "balance": round(n["balance"], 2),
-                           "total": round(n["net_total"], 2)}
+                if is_w:
+                    # Weigher's view keeps ONLY the weigher's own total & balance;
+                    # Admin/Cashier price edits never overwrite the weigher's amounts.
+                    w_tot = round(weigher_total or 0.0, 2)
+                    w_paid = round(n["paid"], 2)
+                    w_bal = max(round(w_tot - w_paid, 2), 0.0)
+                    payment = {
+                        "status": "Paid" if w_bal <= 0.005 else ("Part paid" if w_paid > 0.005 else "Unpaid"),
+                        "paid": w_paid, "balance": w_bal, "total": w_tot,
+                    }
+                else:
+                    payment = {"status": "Paid" if n["balance"] <= 0.005 else ("Part paid" if n["paid"] > 0.005 else "Unpaid"),
+                               "paid": round(n["paid"], 2), "balance": round(n["balance"], 2),
+                               "total": round(n["net_total"], 2)}
         return {
             "payment": payment,
             "id": int(t.id), "ticket_no": t.ticket_no or _ticket_no(t.id), "status": t.status,
@@ -723,12 +740,15 @@ class WeighService:
                                 + ("" if weigher or line.weigher_price is None
                                    else f" (weigher's price {_f(line.weigher_price):,.2f})"), session=s)
         if weigher:
-            line.weigher_price = price                    # their own price - and the one intake starts from
-            if line.unit_price is None:
+            old_wp = line.weigher_price
+            line.weigher_price = price                    # weigher's own price: completely independent
+            # Seed intake's starting unit_price only if Admin/Cashier hasn't set a separate price yet
+            if line.unit_price is None or (old_wp is not None and abs(_f(line.unit_price) - _f(old_wp)) <= 0.005):
                 line.unit_price = price
         else:
+            # Admin/Cashier price edit: NEVER alters weigher_price (theirs is theirs, his is his)
             if line.weigher_price is None:
-                line.weigher_price = line.unit_price      # freeze what the weigher had set before it changes
+                line.weigher_price = line.unit_price
             line.unit_price = price
 
     @staticmethod

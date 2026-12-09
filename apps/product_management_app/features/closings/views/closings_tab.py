@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Dict, Optional
 
-from PySide2.QtCore import QDateTime, Qt
+from PySide2.QtCore import QDateTime, QTimer, Qt
 from PySide2.QtGui import QColor
 from PySide2.QtWidgets import (
     QAbstractItemView,
@@ -256,7 +256,17 @@ class ClosingsTab(QWidget):
         main_lay.addWidget(self.table, 1)
 
         self._reset_datetime_defaults()
+        self._last_day = datetime.now().date()
+        self._midnight_timer = QTimer(self)
+        self._midnight_timer.timeout.connect(self._check_midnight_rollover)
+        self._midnight_timer.start(60_000)
         self.refresh_data()
+
+    def _check_midnight_rollover(self):
+        today = datetime.now().date()
+        if today != self._last_day:
+            self._last_day = today
+            self.refresh_data()
 
     # ------------------------------------------------------------------
     # Filter helpers
@@ -285,12 +295,27 @@ class ClosingsTab(QWidget):
 
     def _on_reset_filter(self):
         self._reset_datetime_defaults()
+        self._last_day = datetime.now().date()
+        self._midnight_timer = QTimer(self)
+        self._midnight_timer.timeout.connect(self._check_midnight_rollover)
+        self._midnight_timer.start(60_000)
         self.refresh_data()
+
+    def _check_midnight_rollover(self):
+        today = datetime.now().date()
+        if today != self._last_day:
+            self._last_day = today
+            self.refresh_data()
 
     # ------------------------------------------------------------------
     # Data loading
     # ------------------------------------------------------------------
     def refresh_data(self):
+        try:
+            ClosingService.ensure_daily_midnight_snapshot(self.party_id, self.session_user_id)
+        except Exception:
+            pass
+
         if not self._filter_active:
             # Keep "To" synced to current time on live refresh
             self.dt_to.setDateTime(QDateTime.currentDateTime())

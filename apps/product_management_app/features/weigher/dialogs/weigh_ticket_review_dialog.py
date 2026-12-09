@@ -172,7 +172,7 @@ class WeighTicketReviewDialog(QDialog):
 
     def reload(self, keep_line: int = 0):
         try:
-            self._t = WeighService.get_ticket(self.ticket_id)
+            self._t = WeighService.get_ticket(self.ticket_id, for_weigher=(self.mode == "weigher"))
         except Exception as e:
             QMessageBox.warning(self, "Open Intake", str(e))
             self.reject()
@@ -256,7 +256,7 @@ class WeighTicketReviewDialog(QDialog):
         """After a round was added, changed or removed: refresh only what a round changes (that product's rounds,
         the bags / kg of each product and the totals) - not the whole ticket, which is slow on a long one."""
         try:
-            self._t = WeighService.get_ticket(self.ticket_id)
+            self._t = WeighService.get_ticket(self.ticket_id, for_weigher=(self.mode == "weigher"))
         except Exception as e:
             QMessageBox.warning(self, "Round", str(e))
             return

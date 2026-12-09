@@ -17,7 +17,7 @@ Stores immutable audit records in `customer_closings` with complete itemized JSO
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 from sqlalchemy import func, or_
 
@@ -689,6 +689,7 @@ class ClosingService:
                 "status": closing.status,
                 "notes": closing.notes or "",
                 "created_at": _format_dt(closing.created_at),
+                "remaining_balances": calc["remaining_balances"],
                 "details": calc["details"],
             }
 
@@ -696,13 +697,71 @@ class ClosingService:
                 "customer.closing",
                 "customer_closing",
                 closing.id,
-                f"Closed {closing.closing_no} for {closing.party_name}: Opening ₦{closing.opening_balance:,.2f}, "
-                f"Net ₦{closing.net_period_change:,.2f}, Closing Balance ₦{closing.closing_balance:,.2f}",
-                details={"closing_no": closing.closing_no, "balance": _f(closing.closing_balance)},
+                f"Closed {closing.closing_no} for {closing.party_name}: "
+                f"Payables Left ₦{calc['remaining_balances']['payable']:,.2f}, "
+                f"Receivables Left ₦{calc['remaining_balances']['receivable']:,.2f}, "
+                f"Adv IN Left ₦{calc['remaining_balances']['advance_in']:,.2f}, "
+                f"Adv OUT Left ₦{calc['remaining_balances']['advance_out']:,.2f}",
+                details={"closing_no": closing.closing_no, "remaining_balances": calc["remaining_balances"]},
                 session=s,
             )
             s.commit()
             return result
+
+    @staticmethod
+    def ensure_daily_midnight_snapshot(
+        party_id: int,
+        user_id: Optional[int] = None,
+        today: Optional[date] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Automatically grabs and stores the customer's exact 4 KPI remaining balances
+        (Payables Left, Receivables Left, Advance IN Left, Advance OUT Left) as of
+        midnight at the end of yesterday (YYYY-MM-DD 23:59:59) if not already stored.
+        Idempotent: calling repeatedly on the same day is a no-op.
+        Skips creating empty noise rows when all 4 KPI balances are 0 and no prior closing exists.
+        """
+        party_id = int(party_id or 0)
+        if party_id <= 0:
+            return None
+        ref_today = today or date.today()
+        midnight_today = datetime(ref_today.year, ref_today.month, ref_today.day, 0, 0, 0)
+        yesterday_end = midnight_today - timedelta(seconds=1)  # yesterday 23:59:59
+        yesterday_start = datetime(yesterday_end.year, yesterday_end.month, yesterday_end.day, 0, 0, 0)
+
+        with get_session() as s:
+            existing = (
+                s.query(CustomerClosing.id)
+                .filter(
+                    CustomerClosing.party_id == party_id,
+                    CustomerClosing.status == "closed",
+                    CustomerClosing.period_end >= yesterday_start,
+                )
+                .first()
+            )
+            if existing is not None:
+                return None
+
+            rem = ClosingService.compute_remaining_balances(party_id, as_of=yesterday_end, session=s)
+            has_any_balance = any(
+                float(rem.get(k) or 0.0) > 0.005
+                for k in ("payable", "receivable", "advance_in", "advance_out")
+            )
+            if not has_any_balance:
+                had_prior = (
+                    s.query(CustomerClosing.id)
+                    .filter(CustomerClosing.party_id == party_id, CustomerClosing.status == "closed")
+                    .first()
+                )
+                if had_prior is None:
+                    return None
+
+        return ClosingService.record_closing(
+            party_id=party_id,
+            user_id=user_id,
+            notes=f"Auto midnight KPI snapshot ({yesterday_end.strftime('%Y-%m-%d')})",
+            as_of=yesterday_end,
+        )
 
     @staticmethod
     def get_closing_by_id(closing_id: int) -> Optional[Dict[str, Any]]:

@@ -137,9 +137,6 @@ def render_weigh_receipt(ticket: Dict[str, Any], shop: ShopInfo, option: str = W
         pay = ticket.get("payment") or {}
         total = ticket.get("weigher_total") if ticket.get("weigher_total") is not None else ticket.get("total_amount")
         out.append(_two("TOTAL:", f"N{_money(total)}"))
-        confirmed = ticket.get("confirmed_total")
-        if confirmed is not None and abs(float(confirmed) - float(total or 0)) > 0.005:
-            out.append(_two("Confirmed total:", f"N{_money(confirmed)}"))       # intake settled on a different price
         out.append(_two("Paid:", f"N{_money(pay.get('paid'))}"))
         out.append(_b(_two("BALANCE:", f"N{_money(pay.get('balance', total))}")))
         out.append(f"Status: {pay.get('status', 'Unpaid')}")

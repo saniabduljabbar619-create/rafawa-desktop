@@ -262,7 +262,7 @@ class WeigherStationView(QWidget):
     def _load_open_tickets(self):
         self.open_list.clear()
         try:
-            rows = WeighService.list_tickets(status="open", since=day_start())   # the screen starts from zero each day
+            rows = WeighService.list_tickets(status="open", since=day_start(), for_weigher=True)   # the screen starts from zero each day
         except Exception:
             rows = []
         for t in rows:
@@ -315,7 +315,7 @@ class WeigherStationView(QWidget):
 
     def resume_ticket(self, ticket_id: int):
         try:
-            t = WeighService.get_ticket(ticket_id)
+            t = WeighService.get_ticket(ticket_id, for_weigher=True)
         except Exception as e:
             self._msg(str(e))
             return
@@ -480,7 +480,7 @@ class WeigherStationView(QWidget):
         if not self.ticket_id:
             return
         try:
-            t = WeighService.get_ticket(self.ticket_id)
+            t = WeighService.get_ticket(self.ticket_id, for_weigher=True)
         except Exception as e:
             self._msg(str(e))
             return
@@ -764,7 +764,8 @@ class WeigherStationView(QWidget):
             spin.setDecimals(2)
             spin.setRange(0, 10_000_000)
             spin.setPrefix("₦")
-            have = float(ln["unit_price"] or 0) or float(usual.get(int(ln["product_id"]), 0) or 0)
+            wp = ln.get("weigher_price")
+            have = float((wp if wp is not None else ln["unit_price"]) or 0) or float(usual.get(int(ln["product_id"]), 0) or 0)
             spin.setValue(have)
             spin.setProperty("line_id", int(ln["id"]))
             spin.setToolTip("Usual price - change it if today's is different" if have else
@@ -806,7 +807,7 @@ class WeigherStationView(QWidget):
             self._msg("Enter the price per kg for: " + ", ".join(missing), "Price")
             return
         try:
-            WeighService.set_ticket_prices(self.ticket_id, prices)
+            WeighService.set_ticket_prices(self.ticket_id, prices, for_weigher=True)
         except Exception as e:
             self._msg(str(e), "Price")
             return

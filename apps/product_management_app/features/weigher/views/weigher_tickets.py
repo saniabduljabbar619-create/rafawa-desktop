@@ -210,7 +210,7 @@ class WeigherTicketsView(QWidget):
             QMessageBox.information(self, "Print Receipt", "Select a ticket first.")
             return
         try:
-            t = WeighService.get_ticket(tid)
+            t = WeighService.get_ticket(tid, for_weigher=True)
             if t["status"] == "open":
                 QMessageBox.information(self, "Print Receipt", "Finish the weighing first (Weighing Station → Resume).")
                 return

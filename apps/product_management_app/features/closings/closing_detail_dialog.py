@@ -65,34 +65,25 @@ class ClosingDetailDialog(QDialog):
         hdr_lay.addLayout(meta_row)
         main_lay.addWidget(hdr_frame)
 
-        # Metrics cards bar
+        # Metrics cards bar — ONLY the 4 KPI remaining balances captured at this closing
         cards_lay = QHBoxLayout()
-        cards_lay.setSpacing(8)
+        cards_lay.setSpacing(10)
 
-        open_bal = float(closing_data.get("opening_balance") or 0)
-        purch = float(closing_data.get("total_purchases") or 0)
-        sales = float(closing_data.get("total_sales") or 0)
-        adv_out = float(closing_data.get("total_advance_out") or 0)
-        adv_in = float(closing_data.get("total_advance_in") or 0)
-        pay_in = float(closing_data.get("total_payments_in") or 0)
-        pay_out = float(closing_data.get("total_payments_out") or 0)
-        net_chg = float(closing_data.get("net_period_change") or 0)
-        close_bal = float(closing_data.get("closing_balance") or 0)
+        details = closing_data.get("details") or {}
+        rem = details.get("remaining_balances") or closing_data.get("remaining_balances") or {}
+        pay_left = float(rem.get("payable") or 0.0)
+        rec_left = float(rem.get("receivable") or 0.0)
+        ain_left = float(rem.get("advance_in") or 0.0)
+        aout_left = float(rem.get("advance_out") or 0.0)
 
-        cards_lay.addWidget(self._make_card("Opening Balance", _money(open_bal), "#334155"))
-        cards_lay.addWidget(self._make_card("Purchases (In)", _money(purch), "#059669"))
-        cards_lay.addWidget(self._make_card("Sales (Out)", _money(sales), "#d97706"))
-        cards_lay.addWidget(self._make_card("Advances (Out/In)", f"{_money(adv_out)} / {_money(adv_in)}", "#7c3aed"))
-        cards_lay.addWidget(self._make_card("Payments (In/Out)", f"{_money(pay_in)} / {_money(pay_out)}", "#0284c7"))
-
-        bal_color = "#dc2626" if close_bal > 0.005 else ("#059669" if close_bal < -0.005 else "#475569")
-        bal_tag = " (Owes us)" if close_bal > 0.005 else (" (We owe)" if close_bal < -0.005 else " (Settled)")
-        cards_lay.addWidget(self._make_card("Closing Balance", _money(close_bal) + bal_tag, bal_color, highlight=True))
+        cards_lay.addWidget(self._make_card("Payables Left", _money(pay_left), "#dc2626" if pay_left > 0.005 else "#64748b", highlight=pay_left > 0.005))
+        cards_lay.addWidget(self._make_card("Receivables Left", _money(rec_left), "#2563eb" if rec_left > 0.005 else "#64748b", highlight=rec_left > 0.005))
+        cards_lay.addWidget(self._make_card("Advance IN Left", _money(ain_left), "#059669" if ain_left > 0.005 else "#64748b", highlight=ain_left > 0.005))
+        cards_lay.addWidget(self._make_card("Advance OUT Left", _money(aout_left), "#7c3aed" if aout_left > 0.005 else "#64748b", highlight=aout_left > 0.005))
         main_lay.addLayout(cards_lay)
 
         # Tabs for itemized lists
         tabs = QTabWidget()
-        details = closing_data.get("details") or {}
 
         tabs.addTab(self._build_purchases_tab(details.get("purchases") or []), "Purchases (Sayayya)")
         tabs.addTab(self._build_sales_tab(details.get("sales") or []), "Sales (Sayarwa)")
